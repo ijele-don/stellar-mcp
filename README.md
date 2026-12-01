@@ -109,6 +109,16 @@ npm run build
 npm test
 ```
 
+### Live Testnet Verification & CI
+
+Unit tests (`npm test`) run offline with no network dependency and are executed automatically in GitHub Actions CI (`.github/workflows/ci.yml`) on Node 20 and 22.
+
+To run the live Stellar Testnet integration suite against `https://soroban-testnet.stellar.org`:
+
+```bash
+npm run test:testnet
+```
+
 ## License & Attribution
 
 MIT License — see [LICENSE](./LICENSE).
