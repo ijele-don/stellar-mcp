@@ -27,6 +27,7 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "test:watch": "vitest",
+    "test:testnet": "RUN_TESTNET_TESTS=true vitest run tests/testnet.integration.test.ts",
     "prepublishOnly": "npm run build && npm test"
   },
   "keywords": [
