@@ -1,52 +1,120 @@
 # stellar-mcp
 
-A lightweight, **zero-CLI-dependency** Model Context Protocol (MCP) server for **Stellar & Soroban debugging, diagnostics, and safe contract workflows**.
+[![CI](https://github.com/ijele-don/stellar-mcp/actions/workflows/ci.yml/badge.svg)](https://github.com/ijele-don/stellar-mcp/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
+[![Node.js >= 20](https://img.shields.io/badge/node-%3E%3D20.0.0-brightgreen.svg)](https://nodejs.org/)
+[![TypeScript](https://img.shields.io/badge/TypeScript-5.7-blue.svg)](https://www.typescriptlang.org/)
+[![MCP](https://img.shields.io/badge/Protocol-MCP%201.0-purple.svg)](https://modelcontextprotocol.io/)
 
-Built on `@stellar/stellar-sdk` and `@modelcontextprotocol/sdk`, `stellar-mcp` gives AI coding assistants (Claude Code, Cursor, Claude Desktop, Windsurf) direct, structured access to Soroban contract specs, transaction simulation diagnostics, XDR decoding, storage & TTL health, and safe transaction building.
-
-## Key Features
-
-- **Zero external CLI dependency:** Parses Soroban WASM `contractspecv0` sections, XDR structures, and RPC/Horizon calls directly in Node.js via `@stellar/stellar-sdk`.
-- **Soroban Debugging & Diagnostics:**
-  - `simulate_transaction`: Decodes return values, CPU/memory cost, resource fees, read/write footprints, diagnostic events, restore preambles, and host errors.
-  - `diagnose_soroban_error`: Translates `Error(Contract, #N)`, `Error(Storage, MissingValue)`, `Error(Auth, InvalidAction)`, `Error(Budget, ExceededLimit)`, and VM traps into root-cause explanations and fixes (and resolves `#[contracterror]` enum names when `contract_id` is supplied).
-  - `analyze_contract_storage`: Inspects instance and keyed storage entries, calculates remaining TTL in ledgers and days, and flags oversized or expiring/archived entries.
-- **Safe-by-Default Guardrails:**
-  - **Mainnet is read-only & simulate-only by default.** `submit_transaction` blocks `mainnet` unless `ALLOW_MAINNET_WRITES=true` is explicitly configured.
-  - `build_transaction` returns **unsigned XDR** with an automatic `XdrInspector` security report.
-  - `inspect_xdr` flags high-risk operations (account merges, signer/threshold changes, clawbacks, excessive fees) before signing.
-- **MCP Resources & Prompts:** Exposes live network/contract/account resources and guided debugging/audit prompts.
+A lightweight, **zero-CLI-dependency** Model Context Protocol (MCP) server that gives AI coding assistants (Claude Code, Cursor, Windsurf, Claude Desktop) native, real-time access to the **Stellar network** and **Soroban smart contracts**—focused on **debugging, diagnostics, and safe-by-default workflows**.
 
 ---
 
-## Quick Start
+## Table of Contents
+
+- [Why `stellar-mcp`?](#why-stellar-mcp)
+- [Architecture](#architecture)
+- [Installation & IDE Setup](#installation--ide-setup)
+- [Configuration & Networks](#configuration--networks)
+- [Tools Reference (12)](#tools-reference-12)
+- [MCP Resources & Prompts](#mcp-resources--prompts)
+- [Security & Safety Model](#security--safety-model)
+- [Real-World IDE Workflows](#real-world-ide-workflows)
+- [Project Structure](#project-structure)
+- [Development, Testing & CI](#development-testing--ci)
+- [Roadmap](#roadmap)
+- [License & Attribution](#license--attribution)
+
+---
+
+## Why `stellar-mcp`?
+
+Working on Soroban often means context-switching between your IDE, `stellar` CLI, block explorers, and raw XDR decoders. `stellar-mcp` eliminates that friction:
+
+- **Zero External CLI Dependency:** No `stellar` CLI binary required. Contract WASM `contractspecv0` custom sections, XDR structures, and RPC/Horizon queries are parsed natively in Node.js via `@stellar/stellar-sdk` and `WebAssembly.Module`.
+- **Deep Soroban Diagnostics:** Translates opaque host errors (`Error(Contract, #4)`, `Error(Storage, MissingValue)`, `Error(Auth, InvalidAction)`, `Error(Budget, ExceededLimit)`) into root-cause explanations and fixes, and resolves custom `#[contracterror]` variant names directly from deployed WASM specs.
+- **Storage & TTL Health:** Inspects contract instance and keyed storage byte sizes, computes remaining TTL in ledgers and days (~17,280 ledgers/day), and flags oversized or expiring/archived entries.
+- **Safe-by-Default Guardrails:** Mainnet is strictly **read-only and simulate-only** by default (`ALLOW_MAINNET_WRITES=false`). `build_transaction` outputs unsigned XDR with an automatic `XdrInspector` security audit.
+- **Clean Context Hygiene:** Converts `BigInt` values safely, truncates oversized JSON responses at 32,000 characters, and writes all logs strictly to `stderr` so MCP `stdout` JSON-RPC frames are never corrupted.
+
+---
+
+## Architecture
+
+```
++-------------------------------------------------------------------+
+|  AI Coding Assistant (Claude Code / Cursor / Windsurf / Desktop)  |
++---------------------------------+---------------------------------+
+                                  |  MCP over stdio (JSON-RPC)
+                                  v
++-------------------------------------------------------------------+
+|  stellar-mcp (src/index.ts)                                       |
+|  +-- Tools (src/registry.ts)         -> 12 validated Zod tools    |
+|  +-- Resources (src/resources.ts)    -> network, contract, acct   |
+|  +-- Prompts (src/prompts.ts)        -> debug, audit, review      |
++---------------------------------+---------------------------------+
+                                  |
+                                  v
++-------------------------------------------------------------------+
+|  Pure-SDK Services (src/services/)                                |
+|  +-- networks.ts       -> Presets, cached clients, write guard    |
+|  +-- contract-spec.ts  -> WASM contractspecv0 + SAC + 5m cache    |
+|  +-- xdr-decoder.ts    -> ScVal, LedgerKey, Envelope, HostErrors  |
+|  +-- inspector.ts      -> XdrInspector security/risk analyzer     |
++---------------------------------+---------------------------------+
+                                  |  HTTPS / HTTP (local)
+          +-----------------------+-----------------------+
+          v                                               v
++-------------------+                           +-------------------+
+|    Soroban RPC    |                           |    Horizon API    |
++-------------------+                           +-------------------+
+```
+
+---
+
+## Installation & IDE Setup
+
+### Prerequisites
+
+- **Node.js `>= 20.0.0`**
+
+### Option A: Run from Source (Recommended while developing)
+
+```bash
+git clone git@github-ijele-don:ijele-don/stellar-mcp.git
+cd stellar-mcp
+npm install
+npm run build
+```
+
+### Option B: Run via `npx` (Once published)
+
+```bash
+npx -y stellar-mcp
+```
 
 ### Claude Code
 
 ```bash
+# Using local build
+claude mcp add stellar-mcp -- node /absolute/path/to/stellar-mcp/dist/index.js
+
+# Or via npx
 claude mcp add stellar-mcp -- npx -y stellar-mcp
 ```
 
-Or for local development from source:
-
-```bash
-npm install && npm run build
-claude mcp add stellar-mcp -- node /absolute/path/to/stellar-mcp/dist/index.js
-```
-
-### Cursor / Windsurf / Claude Desktop
-
-Add to your MCP configuration (`~/.cursor/mcp.json`, `~/.codeium/windsurf/mcp_config.json`, or `claude_desktop_config.json`):
+### Cursor (`~/.cursor/mcp.json`) / Windsurf (`~/.codeium/windsurf/mcp_config.json`) / Claude Desktop
 
 ```json
 {
   "mcpServers": {
     "stellar-mcp": {
-      "command": "npx",
-      "args": ["-y", "stellar-mcp"],
+      "command": "node",
+      "args": ["/absolute/path/to/stellar-mcp/dist/index.js"],
       "env": {
         "STELLAR_NETWORK": "testnet",
-        "ALLOW_MAINNET_WRITES": "false"
+        "ALLOW_MAINNET_WRITES": "false",
+        "LOG_LEVEL": "info"
       }
     }
   }
@@ -55,72 +123,173 @@ Add to your MCP configuration (`~/.cursor/mcp.json`, `~/.codeium/windsurf/mcp_co
 
 ---
 
-## Configuration
+## Configuration & Networks
+
+Copy `.env.example` to `.env` if running locally, or pass environment variables in your MCP client config.
+
+### Environment Variables
 
 | Variable | Default | Description |
 | --- | --- | --- |
-| `STELLAR_NETWORK` | `testnet` | `mainnet`, `testnet`, `futurenet`, `local`, or `custom` |
-| `HORIZON_URL` | preset | Custom Horizon URL (required if `custom` without `SOROBAN_RPC_URL`) |
+| `STELLAR_NETWORK` | `testnet` | Default network: `mainnet`, `testnet`, `futurenet`, `local`, or `custom` |
+| `HORIZON_URL` | preset | Custom Horizon URL (required for `custom` if `SOROBAN_RPC_URL` is unset) |
 | `SOROBAN_RPC_URL` | preset | Custom Soroban RPC URL |
 | `NETWORK_PASSPHRASE` | preset | Custom network passphrase |
-| `ALLOW_MAINNET_WRITES` | `false` | Must be `true` to allow `submit_transaction` on `mainnet` |
-| `STELLAR_SECRET_KEY` | unset | Optional `S...` key for in-process signing when `sign: true` |
+| `ALLOW_MAINNET_WRITES` | `false` | Must be `"true"` to allow `submit_transaction` on `mainnet` |
+| `STELLAR_SECRET_KEY` | unset | Optional `S...` secret key for in-process signing when `sign: true` |
 | `LOG_LEVEL` | `info` | `error`, `warn`, `info`, or `debug` (writes strictly to `stderr`) |
 
+### Network Presets
+
+| Network | Horizon URL | Soroban RPC URL | Passphrase |
+| --- | --- | --- | --- |
+| `mainnet` | `https://horizon.stellar.org` | `https://soroban-rpc.stellar.org` | `Public Global Stellar Network ; September 2015` |
+| `testnet` | `https://horizon-testnet.stellar.org` | `https://soroban-testnet.stellar.org` | `Test SDF Network ; September 2015` |
+| `futurenet` | `https://horizon-futurenet.stellar.org` | `https://rpc-futurenet.stellar.org` | `Test SDF Future Network ; October 2022` |
+| `local` | `http://localhost:8000` | `http://localhost:8000/soroban/rpc` | `Standalone Network ; February 2017` |
+
+Every tool also accepts an optional `network` parameter to override the configured default per call.
+
 ---
 
-## Tools (12)
+## Tools Reference (12)
 
-| Tool | Purpose |
+### Network & Ledger Inspection
+
+| Tool | Required Inputs | Optional Inputs | Returns |
+| --- | --- | --- | --- |
+| `get_network_status` | — | `network` | RPC health, latest ledger sequence, protocol version, endpoints, and `mainnet_writes_allowed` |
+| `get_account` | `account_id` (`G...`) | `asset_code`, `asset_issuer`, `network` | XLM & issued asset balances, sequence number, thresholds, and signers |
+| `get_transaction` | `tx_hash` (64-char hex) | `network` | Status, ledger, decoded envelope, return value, and diagnostic events (RPC + Horizon fallback) |
+| `get_contract_events` | `contract_id` (`C...`) | `start_ledger`, `limit` (1–100, default 20), `network` | Recent contract events with decoded `topics` and `value` |
+
+### Soroban Diagnostics & Introspection
+
+| Tool | Required Inputs | Optional Inputs | Returns |
+| --- | --- | --- | --- |
+| `fetch_contract_spec` | `contract_id` (`C...`) | `network` | Decoded `contractspecv0` ABI: `functions`, `structs`, `enums`, `unions`, `error_codes` (plus built-in SEP-41 spec for Stellar Asset Contracts) |
+| `simulate_transaction` | `xdr` (base64 envelope) | `contract_id`, `network` | `status` (`success` \| `restore_needed` \| `error`), decoded `return_value`, CPU/memory `cost`, `min_resource_fee`, decoded `footprint`, `events`, `restore_preamble`, or structured `diagnosis` |
+| `diagnose_soroban_error` | `error_message` | `contract_id`, `network` | Error `category`, `code`, root-cause `explanation`, `suggested_fix`, and resolved `#[contracterror]` variant name when `contract_id` is provided |
+| `analyze_contract_storage` | `contract_id` (`C...`) | `additional_keys` (up to 50 base64 `LedgerKey` XDRs), `size_threshold_bytes` (default 1024), `network` | Per-entry byte size, `storage_type`, `ttl_remaining_ledgers`, `ttl_remaining_days`, `ttl_status` (`healthy` \| `expiring_soon` \| `expired`), and optimization recommendations |
+
+### XDR Decoding & Security
+
+| Tool | Required Inputs | Optional Inputs | Returns |
+| --- | --- | --- | --- |
+| `inspect_xdr` | `xdr` (base64 envelope) | `network` | Decoded transaction summary + `XdrInspector` security report (`is_safe`, `risk_level`, `findings`) |
+| `decode_xdr` | `xdr`, `type` | `network` | Decoded JSON for `TransactionEnvelope`, `ScVal`, `LedgerKey`, `LedgerEntryData`, `DiagnosticEvent`, or `SorobanTransactionData` |
+
+### Safe Transaction Workflows
+
+| Tool | Required Inputs | Optional Inputs | Returns |
+| --- | --- | --- | --- |
+| `build_transaction` | `source_account` (`G...`), `operations` (`payment`, `change_trust`, `invoke_contract`) | `memo`, `fee_stroops`, `timeout_seconds` (default 300), `network` | **Unsigned** `unsigned_xdr`, fetched sequence number, and `XdrInspector` safety report |
+| `submit_transaction` | `xdr` (base64 envelope) | `sign` (default `false`), `wait_for_result` (default `true`), `wait_timeout_ms` (default 20000), `network` | Submission status, `hash`, and confirmed `ledger` (RPC with Horizon fallback). **Blocked on `mainnet` unless `ALLOW_MAINNET_WRITES=true`.** |
+
+---
+
+## MCP Resources & Prompts
+
+### Resources & Resource Templates
+
+| URI / Template | Description |
 | --- | --- |
-| `get_network_status` | Soroban RPC health, latest ledger, protocol version, and write policy |
-| `get_account` | Account balances (XLM & issued assets), sequence, thresholds, signers |
-| `get_transaction` | Fetch tx by hash (Soroban RPC + Horizon fallback) with decoded envelope & events |
-| `fetch_contract_spec` | Decode `contractspecv0` ABI (functions, structs, enums, unions, error codes) |
-| `simulate_transaction` | Simulate tx XDR with full cost, footprint, events, restore & error diagnosis |
-| `diagnose_soroban_error` | Decode Soroban host/contract error strings into explanations & fixes |
-| `inspect_xdr` | Security/safety audit of a `TransactionEnvelope` XDR |
-| `decode_xdr` | Decode `TransactionEnvelope`, `ScVal`, `LedgerKey`, `LedgerEntryData`, `DiagnosticEvent`, or `SorobanTransactionData` |
-| `analyze_contract_storage` | Inspect contract storage byte sizes, TTL ledgers/days, and rent recommendations |
-| `get_contract_events` | Query and decode recent contract events |
-| `build_transaction` | Build unsigned XDR (`payment`, `change_trust`, `invoke_contract`) + safety report |
-| `submit_transaction` | Submit XDR (mainnet blocked by default unless `ALLOW_MAINNET_WRITES=true`) |
+| `stellar://network/status` | Live RPC health, latest ledger, protocol version, and mainnet write-policy state |
+| `soroban://contract/{contract_id}/spec` | Decoded ABI/spec (`functions`, `structs`, `enums`, `error_codes`) for a deployed contract |
+| `stellar://account/{account_id}` | Account balances, sequence, thresholds, and signers |
 
-## Resources & Prompts
+### Prompts
 
-**Resources & Templates:**
-- `stellar://network/status`
-- `soroban://contract/{contract_id}/spec`
-- `stellar://account/{account_id}`
-
-**Prompts:**
-- `debug-failed-tx`
-- `audit-contract-storage`
-- `review-xdr-safety`
+| Prompt | Arguments | Purpose |
+| --- | --- | --- |
+| `debug-failed-tx` | `tx_hash?`, `error_message?`, `contract_id?`, `network?` | Guides the assistant through `get_transaction`, `diagnose_soroban_error`, `fetch_contract_spec`, and `get_contract_events` |
+| `audit-contract-storage` | `contract_id`, `network?` | Audits contract spec, entry byte sizes, TTL health, and storage architecture |
+| `review-xdr-safety` | `xdr`, `network?` | Runs `inspect_xdr` and `simulate_transaction` before signing or submitting |
 
 ---
 
-## Development
+## Security & Safety Model
+
+1. **Read-Only Mainnet Default:** `assertWriteAllowed` in [src/services/networks.ts](file:///home/escelit/Desktop/devprom6/stellar-mcp/src/services/networks.ts) throws a `SafetyPolicyError` on any `submit_transaction` targeting `mainnet` unless `ALLOW_MAINNET_WRITES=true` is explicitly set.
+2. **Unsigned Transaction Building:** `build_transaction` never requires a private key—it produces unsigned XDR for simulation or external wallet signing (e.g., Freighter or hardware wallets).
+3. **Automatic XDR Risk Auditing:** `XdrInspector` ([src/services/inspector.ts](file:///home/escelit/Desktop/devprom6/stellar-mcp/src/services/inspector.ts)) checks every built or inspected transaction:
+   - `HIGH`: `ACCOUNT_MERGE`, `SIGNER_CHANGE` (`setOptions.signer`), `CLAWBACK`
+   - `MEDIUM`: `EXCESSIVE_FEE` (>100x `BASE_FEE` per op), `THRESHOLD_CHANGE`, `REVOKE_SPONSORSHIP`
+   - `LOW`: `INVOKE_HOST_FUNCTION` (advises simulation first), `CHANGE_TRUST`
+4. **Secret Redaction:** `pino` logger redacts `STELLAR_SECRET_KEY`, `secret`, `secretKey`, and `privateKey`, and writes strictly to `stderr`.
+
+---
+
+## Real-World IDE Workflows
+
+- **Debug a failed contract call:**
+  > *"Transaction `a1b2...` failed on testnet with `Error(Contract, #4)` on contract `C...`. Diagnose why it failed and check recent contract events."*
+- **Audit storage & rent before mainnet deploy:**
+  > *"Audit contract `C...` on testnet: fetch its spec, check instance storage size, and tell me how many days of TTL remain."*
+- **Verify an unsigned XDR before signing:**
+  > *"Inspect this base64 XDR for risky operations and simulate it on testnet to check the auth tree and resource fee."*
+
+---
+
+## Project Structure
+
+```
+stellar-mcp/
+├── .github/workflows/ci.yml        # GitHub Actions CI (Node 20 & 22)
+├── src/
+│   ├── index.ts                    # MCP stdio server entry point
+│   ├── config.ts                   # Zod-validated env configuration
+│   ├── errors.ts                   # Typed StellarMcpError hierarchy
+│   ├── logger.ts                   # stderr-only pino logger with redaction
+│   ├── registry.ts                 # Single source of truth for all 12 tools
+│   ├── resources.ts                # MCP resources & URI templates
+│   ├── prompts.ts                  # Guided MCP debugging/audit prompts
+│   ├── services/
+│   │   ├── networks.ts             # Network presets, cached clients, write guard
+│   │   ├── contract-spec.ts        # Native WASM contractspecv0 + SAC parser
+│   │   ├── xdr-decoder.ts          # ScVal, LedgerKey, Envelope & error decoder
+│   │   └── inspector.ts            # XdrInspector transaction risk analyzer
+│   ├── tools/                      # 12 modular MCP tool implementations
+│   └── utils/
+│       └── json.ts                 # BigInt-safe JSON & 32k context truncation
+├── tests/                          # Unit tests + gated live Testnet suite
+├── .env.example
+├── LICENSE
+├── package.json
+├── tsconfig.json
+└── vitest.config.ts
+```
+
+---
+
+## Development, Testing & CI
 
 ```bash
-npm install
+# Typecheck, build, and run offline unit tests
 npm run typecheck
 npm run build
 npm test
-```
 
-### Live Testnet Verification & CI
-
-Unit tests (`npm test`) run offline with no network dependency and are executed automatically in GitHub Actions CI (`.github/workflows/ci.yml`) on Node 20 and 22.
-
-To run the live Stellar Testnet integration suite against `https://soroban-testnet.stellar.org`:
-
-```bash
+# Run live Stellar Testnet integration tests (requires network access)
 npm run test:testnet
 ```
+
+- **Unit tests (`npm test`):** Offline, fast, and run automatically in [CI](.github/workflows/ci.yml) on Node 20 and 22.
+- **Live Testnet suite (`npm run test:testnet`):** Verifies `get_network_status`, `fetch_contract_spec`, `analyze_contract_storage`, and live WASM `contractspecv0` parsing against `https://soroban-testnet.stellar.org`.
+
+---
+
+## Roadmap
+
+- [ ] `build_restore_transaction` helper when `simulate_transaction` returns `restore_needed`
+- [ ] Streamable HTTP transport alongside `stdio` for remote MCP clients
+- [ ] Local Rust/TypeScript ABI drift checker comparing workspace contracts against deployed Testnet/Mainnet specs
+- [ ] Publish to npm for zero-setup `npx -y stellar-mcp` usage
+
+---
 
 ## License & Attribution
 
 MIT License — see [LICENSE](./LICENSE).
 
-Originally inspired by [pulsar](https://github.com/benelabs/pulsar) (MIT, Copyright (c) 2026 pulsar community), rebuilt with a clean zero-CLI-dependency core, Soroban diagnostics, MCP resources/prompts, and mainnet safety defaults.
+Maintained by [@ijele-don](https://github.com/ijele-don). Originally inspired by [pulsar](https://github.com/benelabs/pulsar) (MIT, Copyright (c) 2026 pulsar community), rebuilt from the ground up with a zero-CLI-dependency core, Soroban diagnostics, MCP resources/prompts, and mainnet safety defaults.
