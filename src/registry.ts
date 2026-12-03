@@ -240,6 +240,27 @@ export const TOOL_REGISTRY: ToolDefinition[] = [
           items: { type: 'string' },
           description: 'Optional base64 LedgerKey XDRs (max 50)',
         },
+        storage_keys: {
+          type: 'array',
+          description:
+            'Optional structured storage keys to inspect without crafting raw XDR (max 50)',
+          items: {
+            type: 'object',
+            properties: {
+              key: { description: 'Key value (symbol, string, address, or number)' },
+              key_type: {
+                type: 'string',
+                description: 'Optional ScVal type hint (symbol, string, address, u32, i128)',
+              },
+              durability: {
+                type: 'string',
+                enum: ['persistent', 'temporary'],
+                default: 'persistent',
+              },
+            },
+            required: ['key'],
+          },
+        },
         size_threshold_bytes: {
           type: 'number',
           default: 1024,

@@ -3,7 +3,7 @@ import { z } from 'zod';
 
 import { NetworkError, XdrDecodeError } from '../errors.js';
 import { getSorobanServer, resolveNetworkConfig } from '../services/networks.js';
-import { decodeScVal } from '../services/xdr-decoder.js';
+import { convertJsonToScVal, decodeScVal } from '../services/xdr-decoder.js';
 import { ContractIdSchema, NetworkOverrideSchema } from './schemas.js';
 
 const DEFAULT_SIZE_THRESHOLD_BYTES = 1_024;
@@ -17,6 +17,20 @@ export const AnalyzeContractStorageInputSchema = z.object({
     .max(50, 'Cannot inspect more than 50 additional keys per call')
     .optional()
     .describe('Optional base64-encoded XDR LedgerKey strings to inspect alongside instance storage'),
+  storage_keys: z
+    .array(
+      z.object({
+        key: z.unknown().describe('Key value (e.g. symbol, string, address, or number)'),
+        key_type: z
+          .string()
+          .optional()
+          .describe('Optional ScVal type hint (e.g. symbol, string, address, u32, i128)'),
+        durability: z.enum(['persistent', 'temporary']).default('persistent'),
+      })
+    )
+    .max(50, 'Cannot inspect more than 50 storage_keys per call')
+    .optional()
+    .describe('Optional structured contract storage keys to inspect without crafting raw XDR'),
   size_threshold_bytes: z
     .number()
     .int()
@@ -33,7 +47,7 @@ export type AnalyzeContractStorageInput = z.infer<
 export interface StorageEntryMetrics {
   key_xdr: string;
   key_summary: unknown;
-  storage_type: 'instance' | 'persistent' | 'temporary' | 'unknown';
+  storage_type: 'instance' | 'persistent' | 'temporary' | 'wasm_code' | 'unknown';
   value_size_bytes: number;
   is_oversized: boolean;
   live_until_ledger: number | null;
@@ -74,6 +88,22 @@ export async function analyzeContractStorage(
     }
   }
 
+  const contractAddr = new Address(input.contract_id).toScAddress();
+  for (const sk of input.storage_keys ?? []) {
+    keys.push(
+      xdr.LedgerKey.contractData(
+        new xdr.LedgerKeyContractData({
+          contract: contractAddr,
+          key: convertJsonToScVal(sk.key, sk.key_type),
+          durability:
+            sk.durability === 'temporary'
+              ? xdr.ContractDataDurability.temporary
+              : xdr.ContractDataDurability.persistent,
+        })
+      )
+    );
+  }
+
   let latestLedgerSeq: number;
   let ledgerEntriesRes: Awaited<ReturnType<typeof server.getLedgerEntries>>;
 
@@ -91,10 +121,59 @@ export async function analyzeContractStorage(
     );
   }
 
+  const rawEntries = [...(ledgerEntriesRes.entries ?? [])];
+  const instanceStorageEntries: Array<{ key: unknown; value: unknown }> = [];
+  let wasmHashToFetch: xdr.Hash | undefined;
+
+  for (const item of rawEntries) {
+    if (
+      item.key.type === 'contractData' &&
+      item.key.contractData.key.type === 'scvLedgerKeyContractInstance' &&
+      item.val.type === 'contractData' &&
+      item.val.contractData.val.type === 'scvContractInstance'
+    ) {
+      const instance = item.val.contractData.val.instance;
+      if (instance.storage) {
+        for (const mapEntry of instance.storage) {
+          instanceStorageEntries.push({
+            key: decodeScVal(mapEntry.key),
+            value: decodeScVal(mapEntry.val),
+          });
+        }
+      }
+      if (instance.executable.type === 'contractExecutableWasm') {
+        wasmHashToFetch = instance.executable.wasmHash;
+      }
+    }
+  }
+
+  if (wasmHashToFetch) {
+    const wasmHex = Buffer.from(wasmHashToFetch.value).toString('hex');
+    const alreadyPresent = rawEntries.some(
+      (e) =>
+        e.key.type === 'contractCode' &&
+        Buffer.from(e.key.contractCode.hash.value).toString('hex') === wasmHex
+    );
+    if (!alreadyPresent) {
+      const codeKey = xdr.LedgerKey.contractCode(
+        new xdr.LedgerKeyContractCode({ hash: wasmHashToFetch })
+      );
+      keys.push(codeKey);
+      try {
+        const codeRes = await server.getLedgerEntries(codeKey);
+        if (codeRes.entries?.length) {
+          rawEntries.push(...codeRes.entries);
+        }
+      } catch {
+        // Non-fatal: keep instance and keyed entries if WASM lookup fails.
+      }
+    }
+  }
+
   const entries: StorageEntryMetrics[] = [];
   const recommendations: StorageRecommendation[] = [];
 
-  for (const item of ledgerEntriesRes.entries ?? []) {
+  for (const item of rawEntries) {
     const keyXdr = item.key.toXDR('base64');
     const valBytes = item.val.toXDR('raw').length;
     const liveUntil = item.liveUntilLedgerSeq ?? null;
@@ -112,6 +191,11 @@ export async function analyzeContractStorage(
         storageType =
           cd.durability.name === 'temporary' ? 'temporary' : 'persistent';
       }
+    } else if (item.key.type === 'contractCode') {
+      storageType = 'wasm_code';
+      keySummary = {
+        wasm_hash: Buffer.from(item.key.contractCode.hash.value).toString('hex'),
+      };
     }
 
     const ttlRemaining =
@@ -128,7 +212,8 @@ export async function analyzeContractStorage(
       else ttlStatus = 'healthy';
     }
 
-    const isOversized = valBytes > input.size_threshold_bytes;
+    const isOversized =
+      storageType !== 'wasm_code' && valBytes > input.size_threshold_bytes;
 
     entries.push({
       key_xdr: keyXdr,
@@ -151,7 +236,7 @@ export async function analyzeContractStorage(
       });
     } else if (ttlStatus === 'expiring_soon') {
       recommendations.push({
-        severity: 'medium',
+        severity: storageType === 'wasm_code' ? 'high' : 'medium',
         category: 'ttl',
         message: `${storageType} entry (${keyXdr.slice(0, 16)}...) expires in ~${ttlDays} days (${ttlRemaining} ledgers). Consider extending its TTL.`,
       });
@@ -177,6 +262,9 @@ export async function analyzeContractStorage(
     inspected_keys: keys.length,
     found_entries: entries.length,
     entries,
+    ...(instanceStorageEntries.length > 0
+      ? { instance_storage_entries: instanceStorageEntries }
+      : {}),
     recommendations,
   };
 }
