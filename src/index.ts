@@ -1,6 +1,11 @@
 #!/usr/bin/env node
+import http from 'node:http';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
+import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import {
   CallToolRequestSchema,
   ErrorCode,
@@ -15,7 +20,11 @@ import {
 import { ZodError } from 'zod';
 
 import { config } from './config.js';
-import { formatErrorResponse, ValidationError } from './errors.js';
+import {
+  formatErrorResponse,
+  NotFoundError,
+  ValidationError,
+} from './errors.js';
 import logger from './logger.js';
 import { getPrompt, PROMPTS } from './prompts.js';
 import { TOOL_MAP, TOOL_REGISTRY } from './registry.js';
@@ -26,107 +35,223 @@ import {
 } from './resources.js';
 import { truncateForContext } from './utils/json.js';
 
-const server = new Server(
-  {
-    name: 'stellar-mcp',
-    version: '0.1.0',
-  },
-  {
-    capabilities: {
-      tools: {},
-      resources: {},
-      prompts: {},
+function toMcpProtocolError(err: unknown): McpError {
+  if (err instanceof McpError) {
+    return err;
+  }
+  if (err instanceof ZodError) {
+    const details = err.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('; ');
+    return new McpError(ErrorCode.InvalidParams, `Invalid arguments: ${details}`);
+  }
+  if (err instanceof NotFoundError || err instanceof ValidationError) {
+    return new McpError(ErrorCode.InvalidParams, err.message);
+  }
+  const message = err instanceof Error ? err.message : String(err);
+  return new McpError(ErrorCode.InternalError, message);
+}
+
+export function createMcpServer(): Server {
+  const server = new Server(
+    {
+      name: 'stellar-mcp',
+      version: '0.1.0',
     },
-  }
-);
+    {
+      capabilities: {
+        tools: {},
+        resources: {},
+        prompts: {},
+      },
+    }
+  );
 
-server.setRequestHandler(ListToolsRequestSchema, async () => ({
-  tools: TOOL_REGISTRY.map((t) => ({
-    name: t.name,
-    description: t.description,
-    inputSchema: t.inputSchema,
-  })),
-}));
+  server.setRequestHandler(ListToolsRequestSchema, async () => ({
+    tools: TOOL_REGISTRY.map((t) => ({
+      name: t.name,
+      description: t.description,
+      inputSchema: t.inputSchema,
+    })),
+  }));
 
-server.setRequestHandler(CallToolRequestSchema, async (request) => {
-  const { name, arguments: args } = request.params;
-  const tool = TOOL_MAP.get(name);
+  server.setRequestHandler(CallToolRequestSchema, async (request) => {
+    const { name, arguments: args } = request.params;
+    const tool = TOOL_MAP.get(name);
 
-  if (!tool) {
-    throw new McpError(ErrorCode.MethodNotFound, `Unknown tool: ${name}`);
-  }
+    if (!tool) {
+      throw new McpError(ErrorCode.MethodNotFound, `Unknown tool: ${name}`);
+    }
 
-  try {
-    const parsedArgs = tool.zodSchema.parse(args ?? {});
-    const result = await tool.handler(parsedArgs);
+    try {
+      const parsedArgs = tool.zodSchema.parse(args ?? {});
+      const result = await tool.handler(parsedArgs);
 
-    return {
-      content: [
-        {
-          type: 'text',
-          text: truncateForContext(result),
-        },
-      ],
-    };
-  } catch (err) {
-    const normalized =
-      err instanceof ZodError
-        ? new ValidationError('Invalid tool arguments', {
-            issues: err.issues.map((i) => ({
-              path: i.path.join('.'),
-              message: i.message,
-            })),
-          })
-        : err;
+      return {
+        content: [
+          {
+            type: 'text',
+            text: truncateForContext(result),
+          },
+        ],
+      };
+    } catch (err) {
+      const normalized =
+        err instanceof ZodError
+          ? new ValidationError('Invalid tool arguments', {
+              issues: err.issues.map((i) => ({
+                path: i.path.join('.'),
+                message: i.message,
+              })),
+            })
+          : err;
 
-    logger.warn({ tool: name, err: normalized }, 'Tool execution failed');
+      logger.warn({ tool: name, err: normalized }, 'Tool execution failed');
 
-    return {
-      isError: true,
-      content: [
-        {
-          type: 'text',
-          text: truncateForContext(formatErrorResponse(normalized)),
-        },
-      ],
-    };
-  }
-});
+      return {
+        isError: true,
+        content: [
+          {
+            type: 'text',
+            text: truncateForContext(formatErrorResponse(normalized)),
+          },
+        ],
+      };
+    }
+  });
 
-server.setRequestHandler(ListResourcesRequestSchema, async () => ({
-  resources: LIST_RESOURCES,
-}));
+  server.setRequestHandler(ListResourcesRequestSchema, async () => ({
+    resources: LIST_RESOURCES,
+  }));
 
-server.setRequestHandler(ListResourceTemplatesRequestSchema, async () => ({
-  resourceTemplates: LIST_RESOURCE_TEMPLATES,
-}));
+  server.setRequestHandler(ListResourceTemplatesRequestSchema, async () => ({
+    resourceTemplates: LIST_RESOURCE_TEMPLATES,
+  }));
 
-server.setRequestHandler(ReadResourceRequestSchema, async (request) => {
-  return readResource(request.params.uri);
-});
+  server.setRequestHandler(ReadResourceRequestSchema, async (request) => {
+    try {
+      return await readResource(request.params.uri);
+    } catch (err) {
+      throw toMcpProtocolError(err);
+    }
+  });
 
-server.setRequestHandler(ListPromptsRequestSchema, async () => ({
-  prompts: PROMPTS,
-}));
+  server.setRequestHandler(ListPromptsRequestSchema, async () => ({
+    prompts: PROMPTS,
+  }));
 
-server.setRequestHandler(GetPromptRequestSchema, async (request) => {
-  return getPrompt(request.params.name, request.params.arguments);
-});
+  server.setRequestHandler(GetPromptRequestSchema, async (request) => {
+    try {
+      return getPrompt(request.params.name, request.params.arguments);
+    } catch (err) {
+      throw toMcpProtocolError(err);
+    }
+  });
 
-async function main(): Promise<void> {
+  return server;
+}
+
+async function startStdio(): Promise<void> {
+  const server = createMcpServer();
   const transport = new StdioServerTransport();
   await server.connect(transport);
+
   logger.info(
     {
+      transport: 'stdio',
       network: config.stellarNetwork,
       allowMainnetWrites: config.allowMainnetWrites,
       tools: TOOL_REGISTRY.length,
     },
     'stellar-mcp server started over stdio'
   );
+
+  const shutdown = async (signal: string) => {
+    logger.info({ signal }, 'Shutting down stellar-mcp stdio server');
+    await server.close();
+    process.exit(0);
+  };
+
+  process.once('SIGINT', () => void shutdown('SIGINT'));
+  process.once('SIGTERM', () => void shutdown('SIGTERM'));
 }
 
-main().catch((err) => {
-  logger.fatal({ err }, 'Fatal error starting stellar-mcp');
-  process.exit(1);
-});
+async function startHttp(): Promise<void> {
+  const httpServer = http.createServer(async (req, res) => {
+    const urlPath = (req.url ?? '/').split('?')[0];
+
+    if (req.method === 'GET' && urlPath === '/health') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ status: 'ok', server: 'stellar-mcp', version: '0.1.0' }));
+      return;
+    }
+
+    if (urlPath !== '/mcp') {
+      res.writeHead(404, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: 'Not Found' }));
+      return;
+    }
+
+    const server = createMcpServer();
+    const transport = new StreamableHTTPServerTransport({
+      sessionIdGenerator: undefined,
+    });
+
+    res.on('close', () => {
+      void transport.close();
+      void server.close();
+    });
+
+    try {
+      await server.connect(transport);
+      await transport.handleRequest(req, res);
+    } catch (err) {
+      logger.error({ err }, 'HTTP MCP request error');
+      if (!res.headersSent) {
+        res.writeHead(500, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: 'Internal Server Error' }));
+      }
+    }
+  });
+
+  await new Promise<void>((resolve) => {
+    httpServer.listen(config.mcpHttpPort, config.mcpHttpHost, resolve);
+  });
+
+  logger.info(
+    {
+      transport: 'http',
+      host: config.mcpHttpHost,
+      port: config.mcpHttpPort,
+      network: config.stellarNetwork,
+      allowMainnetWrites: config.allowMainnetWrites,
+      tools: TOOL_REGISTRY.length,
+    },
+    `stellar-mcp server listening on http://${config.mcpHttpHost}:${config.mcpHttpPort}/mcp`
+  );
+
+  const shutdown = (signal: string) => {
+    logger.info({ signal }, 'Shutting down stellar-mcp HTTP server');
+    httpServer.close(() => process.exit(0));
+  };
+
+  process.once('SIGINT', () => shutdown('SIGINT'));
+  process.once('SIGTERM', () => shutdown('SIGTERM'));
+}
+
+async function main(): Promise<void> {
+  if (config.mcpTransport === 'http') {
+    await startHttp();
+  } else {
+    await startStdio();
+  }
+}
+
+const isEntrypoint =
+  Boolean(process.argv[1]) &&
+  path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url));
+
+if (isEntrypoint) {
+  main().catch((err) => {
+    logger.fatal({ err }, 'Fatal error starting stellar-mcp');
+    process.exit(1);
+  });
+}

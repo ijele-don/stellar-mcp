@@ -24,6 +24,9 @@ export const configSchema = z.object({
   stellarSecretKey: z.string().startsWith('S').length(56).optional(),
   allowMainnetWrites: z.boolean().default(false),
   logLevel: z.enum(['error', 'warn', 'info', 'debug']).default('info'),
+  mcpTransport: z.enum(['stdio', 'http']).default('stdio'),
+  mcpHttpHost: z.string().min(1).default('127.0.0.1'),
+  mcpHttpPort: z.coerce.number().int().min(1).max(65535).default(3000),
 });
 
 export type Config = z.infer<typeof configSchema>;
@@ -39,6 +42,9 @@ export function parseConfig(env: NodeJS.ProcessEnv = process.env): Config {
     stellarSecretKey: env.STELLAR_SECRET_KEY || undefined,
     allowMainnetWrites: env.ALLOW_MAINNET_WRITES === 'true',
     logLevel: env.LOG_LEVEL || 'info',
+    mcpTransport: env.MCP_TRANSPORT || 'stdio',
+    mcpHttpHost: env.MCP_HTTP_HOST || '127.0.0.1',
+    mcpHttpPort: env.MCP_HTTP_PORT || '3000',
   };
 
   const parsed = configSchema.safeParse(raw);
