@@ -6,7 +6,7 @@
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "git+ssh://git@github-ijele-don:ijele-don/stellar-mcp.git"
+    "url": "https://github.com/ijele-don/stellar-mcp.git"
   },
   "bin": {
     "stellar-mcp": "dist/index.js"

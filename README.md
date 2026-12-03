@@ -81,7 +81,7 @@ Working on Soroban often means context-switching between your IDE, `stellar` CLI
 ### Option A: Run from Source (Recommended while developing)
 
 ```bash
-git clone git@github-ijele-don:ijele-don/stellar-mcp.git
+git clone https://github.com/ijele-don/stellar-mcp.git
 cd stellar-mcp
 npm install
 npm run build
@@ -134,16 +134,21 @@ Copy `.env.example` to `.env` if running locally, or pass environment variables 
 | `STELLAR_NETWORK` | `testnet` | Default network: `mainnet`, `testnet`, `futurenet`, `local`, or `custom` |
 | `HORIZON_URL` | preset | Custom Horizon URL (required for `custom` if `SOROBAN_RPC_URL` is unset) |
 | `SOROBAN_RPC_URL` | preset | Custom Soroban RPC URL |
+| `MAINNET_HORIZON_URL` | preset | Optional Mainnet Horizon override (applies even when `STELLAR_NETWORK=testnet`) |
+| `MAINNET_SOROBAN_RPC_URL` | preset | Optional Mainnet Soroban RPC override (applies even when `STELLAR_NETWORK=testnet`) |
 | `NETWORK_PASSPHRASE` | preset | Custom network passphrase |
 | `ALLOW_MAINNET_WRITES` | `false` | Must be `"true"` to allow `submit_transaction` on `mainnet` |
 | `STELLAR_SECRET_KEY` | unset | Optional `S...` secret key for in-process signing when `sign: true` |
 | `LOG_LEVEL` | `info` | `error`, `warn`, `info`, or `debug` (writes strictly to `stderr`) |
+| `MCP_TRANSPORT` | `stdio` | `stdio` (default) or `http` (Streamable HTTP on `POST /mcp` & `GET /health`) |
+| `MCP_HTTP_HOST` | `127.0.0.1` | Host interface when `MCP_TRANSPORT=http` |
+| `MCP_HTTP_PORT` | `3000` | Port when `MCP_TRANSPORT=http` |
 
 ### Network Presets
 
 | Network | Horizon URL | Soroban RPC URL | Passphrase |
 | --- | --- | --- | --- |
-| `mainnet` | `https://horizon.stellar.org` | `https://soroban-rpc.stellar.org` | `Public Global Stellar Network ; September 2015` |
+| `mainnet` | `https://horizon.stellar.org` | `https://mainnet.sorobanrpc.com` | `Public Global Stellar Network ; September 2015` |
 | `testnet` | `https://horizon-testnet.stellar.org` | `https://soroban-testnet.stellar.org` | `Test SDF Network ; September 2015` |
 | `futurenet` | `https://horizon-futurenet.stellar.org` | `https://rpc-futurenet.stellar.org` | `Test SDF Future Network ; October 2022` |
 | `local` | `http://localhost:8000` | `http://localhost:8000/soroban/rpc` | `Standalone Network ; February 2017` |
@@ -168,23 +173,23 @@ Every tool also accepts an optional `network` parameter to override the configur
 | Tool | Required Inputs | Optional Inputs | Returns |
 | --- | --- | --- | --- |
 | `fetch_contract_spec` | `contract_id` (`C...`) | `network` | Decoded `contractspecv0` ABI: `functions`, `structs`, `enums`, `unions`, `error_codes` (plus built-in SEP-41 spec for Stellar Asset Contracts) |
-| `simulate_transaction` | `xdr` (base64 envelope) | `contract_id`, `network` | `status` (`success` \| `restore_needed` \| `error`), decoded `return_value`, CPU/memory `cost`, `min_resource_fee`, decoded `footprint`, `events`, `restore_preamble`, or structured `diagnosis` |
+| `simulate_transaction` | `xdr` (base64 envelope) | `contract_id`, `network` | `status` (`success` \| `restore_needed` \| `error`), `prepared_xdr`, `auth` tree, `return_value`, CPU/I/O `cost`, `min_resource_fee`, decoded `footprint`, `events`, `restore_preamble`, or `diagnosis` |
 | `diagnose_soroban_error` | `error_message` | `contract_id`, `network` | Error `category`, `code`, root-cause `explanation`, `suggested_fix`, and resolved `#[contracterror]` variant name when `contract_id` is provided |
-| `analyze_contract_storage` | `contract_id` (`C...`) | `additional_keys` (up to 50 base64 `LedgerKey` XDRs), `size_threshold_bytes` (default 1024), `network` | Per-entry byte size, `storage_type`, `ttl_remaining_ledgers`, `ttl_remaining_days`, `ttl_status` (`healthy` \| `expiring_soon` \| `expired`), and optimization recommendations |
+| `analyze_contract_storage` | `contract_id` (`C...`) | `additional_keys`, `storage_keys` (structured keys), `size_threshold_bytes` (default 1024), `network` | Instance, WASM code, & keyed entry byte sizes, `instance_storage_entries`, `ttl_remaining_ledgers`, `ttl_remaining_days`, `ttl_status`, and optimization recommendations |
 
 ### XDR Decoding & Security
 
 | Tool | Required Inputs | Optional Inputs | Returns |
 | --- | --- | --- | --- |
 | `inspect_xdr` | `xdr` (base64 envelope) | `network` | Decoded transaction summary + `XdrInspector` security report (`is_safe`, `risk_level`, `findings`) |
-| `decode_xdr` | `xdr`, `type` | `network` | Decoded JSON for `TransactionEnvelope`, `ScVal`, `LedgerKey`, `LedgerEntryData`, `DiagnosticEvent`, or `SorobanTransactionData` |
+| `decode_xdr` | `xdr`, `type` | `network` | Decoded JSON for `TransactionEnvelope`, `TransactionResult`, `TransactionMeta`, `SorobanAuthorizationEntry`, `ScVal`, `LedgerKey`, `LedgerEntryData`, `DiagnosticEvent`, or `SorobanTransactionData` |
 
 ### Safe Transaction Workflows
 
 | Tool | Required Inputs | Optional Inputs | Returns |
 | --- | --- | --- | --- |
-| `build_transaction` | `source_account` (`G...`), `operations` (`payment`, `change_trust`, `invoke_contract`) | `memo`, `fee_stroops`, `timeout_seconds` (default 300), `network` | **Unsigned** `unsigned_xdr`, fetched sequence number, and `XdrInspector` safety report |
-| `submit_transaction` | `xdr` (base64 envelope) | `sign` (default `false`), `wait_for_result` (default `true`), `wait_timeout_ms` (default 20000), `network` | Submission status, `hash`, and confirmed `ledger` (RPC with Horizon fallback). **Blocked on `mainnet` unless `ALLOW_MAINNET_WRITES=true`.** |
+| `build_transaction` | `source_account` (`G...`), `operations` (`payment`, `change_trust`, `invoke_contract`, `restore_footprint`, `extend_footprint_ttl`) | `memo`, `fee_stroops`, `timeout_seconds` (default 300), `auto_prepare` (default `false`), `network` | **Unsigned** `unsigned_xdr` (optionally assembled), fetched sequence number, and `XdrInspector` safety report |
+| `submit_transaction` | `xdr` (base64 envelope) | `sign` (default `false`), `auto_prepare` (default `false`), `wait_for_result` (default `true`), `wait_timeout_ms` (default 20000), `network` | Submission status, `hash`, confirmed `ledger`, `inspection`, and decoded errors/events (RPC with Horizon fallback). **Blocked on `mainnet` unless `ALLOW_MAINNET_WRITES=true`.** |
 
 ---
 
@@ -210,9 +215,9 @@ Every tool also accepts an optional `network` parameter to override the configur
 
 ## Security & Safety Model
 
-1. **Read-Only Mainnet Default:** `assertWriteAllowed` in [src/services/networks.ts](file:///home/escelit/Desktop/devprom6/stellar-mcp/src/services/networks.ts) throws a `SafetyPolicyError` on any `submit_transaction` targeting `mainnet` unless `ALLOW_MAINNET_WRITES=true` is explicitly set.
+1. **Read-Only Mainnet Default:** `assertWriteAllowed` in [src/services/networks.ts](./src/services/networks.ts) throws a `SafetyPolicyError` on any `submit_transaction` targeting `mainnet` (or any `custom` network with `Networks.PUBLIC` passphrase) unless `ALLOW_MAINNET_WRITES=true` is explicitly set.
 2. **Unsigned Transaction Building:** `build_transaction` never requires a private key—it produces unsigned XDR for simulation or external wallet signing (e.g., Freighter or hardware wallets).
-3. **Automatic XDR Risk Auditing:** `XdrInspector` ([src/services/inspector.ts](file:///home/escelit/Desktop/devprom6/stellar-mcp/src/services/inspector.ts)) checks every built or inspected transaction:
+3. **Automatic XDR Risk Auditing:** `XdrInspector` ([src/services/inspector.ts](./src/services/inspector.ts)) checks every built or inspected transaction:
    - `HIGH`: `ACCOUNT_MERGE`, `SIGNER_CHANGE` (`setOptions.signer`), `CLAWBACK`
    - `MEDIUM`: `EXCESSIVE_FEE` (>100x `BASE_FEE` per op), `THRESHOLD_CHANGE`, `REVOKE_SPONSORSHIP`
    - `LOW`: `INVOKE_HOST_FUNCTION` (advises simulation first), `CHANGE_TRUST`
@@ -281,8 +286,8 @@ npm run test:testnet
 
 ## Roadmap
 
-- [ ] `build_restore_transaction` helper when `simulate_transaction` returns `restore_needed`
-- [ ] Streamable HTTP transport alongside `stdio` for remote MCP clients
+- [x] `restore_footprint` & `extend_footprint_ttl` builders + `auto_prepare` when `simulate_transaction` returns `restore_needed`
+- [x] Streamable HTTP transport (`MCP_TRANSPORT=http`) alongside `stdio` for remote MCP clients
 - [ ] Local Rust/TypeScript ABI drift checker comparing workspace contracts against deployed Testnet/Mainnet specs
 - [ ] Publish to npm for zero-setup `npx -y stellar-mcp` usage
 

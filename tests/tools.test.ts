@@ -1,0 +1,600 @@
+import {
+  Account,
+  Address,
+  Asset,
+  BASE_FEE,
+  Keypair,
+  Networks,
+  Operation,
+  SorobanDataBuilder,
+  TransactionBuilder,
+  xdr,
+} from '@stellar/stellar-sdk';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+
+import { config } from '../src/config.js';
+import { NotFoundError, SafetyPolicyError } from '../src/errors.js';
+import { _resetContractSpecCache } from '../src/services/contract-spec.js';
+import { analyzeContractStorage } from '../src/tools/analyze_contract_storage.js';
+import { buildTransaction } from '../src/tools/build_transaction.js';
+import { decodeXdr } from '../src/tools/decode_xdr.js';
+import { diagnoseSorobanError } from '../src/tools/diagnose_soroban_error.js';
+import { fetchContractSpec } from '../src/tools/fetch_contract_spec.js';
+import { getAccount } from '../src/tools/get_account.js';
+import { getContractEvents } from '../src/tools/get_contract_events.js';
+import { getNetworkStatus } from '../src/tools/get_network_status.js';
+import { getTransaction } from '../src/tools/get_transaction.js';
+import { inspectXdr } from '../src/tools/inspect_xdr.js';
+import { simulateTransaction } from '../src/tools/simulate_transaction.js';
+import { submitTransaction } from '../src/tools/submit_transaction.js';
+
+const mockSorobanServer = {
+  getHealth: vi.fn(),
+  getLatestLedger: vi.fn(),
+  getVersionInfo: vi.fn(),
+  getTransaction: vi.fn(),
+  getEvents: vi.fn(),
+  getLedgerEntries: vi.fn(),
+  simulateTransaction: vi.fn(),
+  prepareTransaction: vi.fn(),
+  sendTransaction: vi.fn(),
+};
+
+const mockHorizonServer = {
+  loadAccount: vi.fn(),
+  transactions: vi.fn(),
+  submitTransaction: vi.fn(),
+};
+
+vi.mock('../src/services/networks.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../src/services/networks.js')>();
+  return {
+    ...actual,
+    getSorobanServer: vi.fn(() => mockSorobanServer),
+    getHorizonServer: vi.fn(() => mockHorizonServer),
+  };
+});
+
+const CONTRACT_ID = 'CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC';
+
+function makeSampleTx(source: string, seq = '100') {
+  return new TransactionBuilder(new Account(source, seq), {
+    fee: BASE_FEE,
+    networkPassphrase: Networks.TESTNET,
+  })
+    .addOperation(
+      Operation.payment({
+        destination: Keypair.random().publicKey(),
+        asset: Asset.native(),
+        amount: '5',
+      })
+    )
+    .setTimeout(60)
+    .build();
+}
+
+describe('MCP tool handlers', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    _resetContractSpecCache();
+  });
+
+  it('getNetworkStatus returns health, latest ledger, and rpc version', async () => {
+    mockSorobanServer.getHealth.mockResolvedValue({
+      status: 'healthy',
+      latestLedger: 500,
+      oldestLedger: 1,
+      ledgerRetentionWindow: 499,
+    });
+    mockSorobanServer.getLatestLedger.mockResolvedValue({
+      id: 'abc',
+      sequence: 500,
+      protocolVersion: '22',
+    });
+    mockSorobanServer.getVersionInfo.mockResolvedValue({
+      version: '22.0.0',
+      protocolVersion: 22,
+      captiveCoreVersion: '22.0.0',
+    });
+
+    const res = await getNetworkStatus({ network: 'testnet' });
+    expect(res.network).toBe('testnet');
+    expect(res.latest_ledger.sequence).toBe(500);
+    expect(res.rpc_version?.protocol_version).toBe(22);
+  });
+
+  it('getAccount loads balances, filters by asset_code, and throws NotFoundError on 404', async () => {
+    const acctId = Keypair.random().publicKey();
+    mockHorizonServer.loadAccount.mockResolvedValueOnce({
+      accountId: () => acctId,
+      sequenceNumber: () => '123',
+      subentry_count: 1,
+      thresholds: { low_threshold: 0, med_threshold: 0, high_threshold: 0 },
+      signers: [{ key: acctId, weight: 1, type: 'ed25519_public_key' }],
+      balances: [
+        {
+          asset_type: 'native',
+          balance: '100.0000000',
+          buying_liabilities: '0',
+          selling_liabilities: '0',
+        },
+        {
+          asset_type: 'credit_alphanum4',
+          asset_code: 'USDC',
+          asset_issuer: Keypair.random().publicKey(),
+          balance: '50.0000000',
+          limit: '1000',
+          is_authorized: true,
+        },
+      ],
+    });
+
+    const res = await getAccount({
+      account_id: acctId,
+      asset_code: 'USDC',
+      network: 'testnet',
+    });
+    expect(res.account_id).toBe(acctId);
+    expect((res.balances as Array<{ asset_code: string }>).length).toBe(1);
+    expect((res.balances as Array<{ asset_code: string }>)[0].asset_code).toBe('USDC');
+
+    mockHorizonServer.loadAccount.mockRejectedValueOnce({
+      response: { status: 404 },
+    });
+    await expect(
+      getAccount({ account_id: acctId, network: 'testnet' })
+    ).rejects.toThrow(NotFoundError);
+  });
+
+  it('getTransaction decodes RPC success, RPC failure diagnosis, Horizon fallback, and 404', async () => {
+    const kp = Keypair.random();
+    const tx = makeSampleTx(kp.publicKey());
+    const txHash = 'a'.repeat(64);
+
+    const okResult = new xdr.TransactionResult({
+      feeCharged: 100n,
+      result: xdr.TransactionResultResult.txSuccess([]),
+      ext: xdr.TransactionResultExt.fromXdrObject({ v: 0 }),
+    });
+
+    mockSorobanServer.getTransaction.mockResolvedValueOnce({
+      status: 'SUCCESS',
+      ledger: 900,
+      createdAt: 1700000000,
+      envelopeXdr: tx.toEnvelope(),
+      resultXdr: okResult,
+      returnValue: xdr.ScVal.scvU32(99),
+    });
+
+    const rpcOk = await getTransaction({ tx_hash: txHash, network: 'testnet' });
+    expect(rpcOk.source).toBe('soroban_rpc');
+    expect(rpcOk.return_value).toBe(99);
+    expect(rpcOk.result?.result_code).toBe('txSuccess');
+
+    // Horizon fallback on NOT_FOUND
+    mockSorobanServer.getTransaction.mockResolvedValueOnce({ status: 'NOT_FOUND' });
+    mockHorizonServer.transactions.mockReturnValue({
+      transaction: () => ({
+        call: async () => ({
+          successful: true,
+          ledger_attr: 850,
+          created_at: '2026-01-01T00:00:00Z',
+          fee_charged: '100',
+          operation_count: 1,
+          envelope_xdr: tx.toXDR(),
+          result_xdr: okResult.toXDR('base64'),
+        }),
+      }),
+    });
+
+    const horizonRes = await getTransaction({ tx_hash: txHash, network: 'testnet' });
+    expect(horizonRes.source).toBe('horizon');
+    expect(horizonRes.result?.result_code).toBe('txSuccess');
+
+    // 404 on both
+    mockSorobanServer.getTransaction.mockResolvedValueOnce({ status: 'NOT_FOUND' });
+    mockHorizonServer.transactions.mockReturnValue({
+      transaction: () => ({
+        call: async () => {
+          throw { response: { status: 404 } };
+        },
+      }),
+    });
+    await expect(
+      getTransaction({ tx_hash: txHash, network: 'testnet' })
+    ).rejects.toThrow(NotFoundError);
+  });
+
+  it('getContractEvents decodes topics and values', async () => {
+    mockSorobanServer.getLatestLedger.mockResolvedValue({ sequence: 2000 });
+    mockSorobanServer.getEvents.mockResolvedValue({
+      latestLedger: 2000,
+      events: [
+        {
+          id: 'ev-1',
+          type: 'contract',
+          ledger: 1995,
+          ledgerClosedAt: '2026-01-01T00:00:00Z',
+          contractId: { toString: () => CONTRACT_ID },
+          txHash: 'b'.repeat(64),
+          inSuccessfulContractCall: true,
+          topic: [xdr.ScVal.scvSymbol('transfer')],
+          value: xdr.ScVal.scvU32(50),
+        },
+      ],
+    });
+
+    const res = await getContractEvents({
+      contract_id: CONTRACT_ID,
+      limit: 10,
+      network: 'testnet',
+    });
+    expect(res.count).toBe(1);
+    expect(res.events[0].topics).toEqual(['transfer']);
+    expect(res.events[0].value).toBe(50);
+  });
+
+  it('fetchContractSpec returns SAC spec for Stellar Asset Contract', async () => {
+    mockSorobanServer.getLedgerEntries.mockResolvedValue({
+      entries: [
+        {
+          val: xdr.LedgerEntryData.contractData(
+            new xdr.ContractDataEntry({
+              ext: xdr.ExtensionPoint.fromXdrObject({ v: 0 }),
+              contract: new Address(CONTRACT_ID).toScAddress(),
+              key: xdr.ScVal.scvLedgerKeyContractInstance(),
+              durability: xdr.ContractDataDurability.persistent,
+              val: xdr.ScVal.scvContractInstance(
+                new xdr.ScContractInstance({
+                  executable:
+                    xdr.ContractExecutable.contractExecutableStellarAsset(),
+                  storage: null,
+                })
+              ),
+            })
+          ),
+        },
+      ],
+    });
+
+    const spec = await fetchContractSpec({
+      contract_id: CONTRACT_ID,
+      network: 'testnet',
+    });
+    expect(spec.is_stellar_asset_contract).toBe(true);
+    expect(spec.functions.some((f) => f.name === 'transfer')).toBe(true);
+  });
+
+  it('simulateTransaction handles success (with auth & prepared_xdr), restore_needed, and error', async () => {
+    const src = Keypair.random().publicKey();
+    const invokeTx = new TransactionBuilder(new Account(src, '10'), {
+      fee: BASE_FEE,
+      networkPassphrase: Networks.TESTNET,
+    })
+      .addOperation(
+        Operation.invokeContractFunction({
+          contract: CONTRACT_ID,
+          function: 'balance',
+          args: [new Address(src).toScVal()],
+        })
+      )
+      .setTimeout(60)
+      .build();
+
+    const dataBuilder = new SorobanDataBuilder()
+      .setResources(1000, 100, 50)
+      .setResourceFee(500);
+
+    mockSorobanServer.simulateTransaction.mockResolvedValueOnce({
+      id: 'sim-1',
+      latestLedger: 100,
+      minResourceFee: '500',
+      transactionData: dataBuilder,
+      events: [],
+      result: {
+        retval: xdr.ScVal.scvU32(777),
+        auth: [
+          new xdr.SorobanAuthorizationEntry({
+            credentials: xdr.SorobanCredentials.sorobanCredentialsSourceAccount(),
+            rootInvocation: new xdr.SorobanAuthorizedInvocation({
+              function:
+                xdr.SorobanAuthorizedFunction.sorobanAuthorizedFunctionTypeContractFn(
+                  new xdr.InvokeContractArgs({
+                    contractAddress: new Address(CONTRACT_ID).toScAddress(),
+                    functionName: 'balance',
+                    args: [],
+                  })
+                ),
+              subInvocations: [],
+            }),
+          }),
+        ],
+      },
+      _parsed: true,
+    });
+
+    const ok = await simulateTransaction({
+      xdr: invokeTx.toXDR(),
+      network: 'testnet',
+    });
+    expect(ok.status).toBe('success');
+    if (ok.status === 'success') {
+      expect(ok.return_value).toBe(777);
+      expect(ok.auth).toHaveLength(1);
+      expect(ok.auth[0].root_invocation.function_name).toBe('balance');
+      expect(ok.prepared_xdr).toBeDefined();
+    }
+
+    // Restore needed
+    mockSorobanServer.simulateTransaction.mockResolvedValueOnce({
+      id: 'sim-2',
+      latestLedger: 100,
+      minResourceFee: '500',
+      transactionData: dataBuilder,
+      events: [],
+      restorePreamble: {
+        minResourceFee: '900',
+        transactionData: dataBuilder,
+      },
+      _parsed: true,
+    });
+
+    const restore = await simulateTransaction({
+      xdr: invokeTx.toXDR(),
+      network: 'testnet',
+    });
+    expect(restore.status).toBe('restore_needed');
+
+    // Error
+    mockSorobanServer.simulateTransaction.mockResolvedValueOnce({
+      id: 'sim-3',
+      latestLedger: 100,
+      error: 'HostError: Error(Storage, MissingValue)',
+      events: [],
+      _parsed: true,
+    });
+
+    const errRes = await simulateTransaction({
+      xdr: invokeTx.toXDR(),
+      network: 'testnet',
+    });
+    expect(errRes.status).toBe('error');
+    if (errRes.status === 'error') {
+      expect(errRes.diagnosis.category).toBe('Storage');
+    }
+  });
+
+  it('diagnoseSorobanError decodes standard host errors', async () => {
+    const res = await diagnoseSorobanError({
+      error_message: 'HostError: Error(Auth, InvalidAction)',
+    });
+    expect(res.category).toBe('Auth');
+    expect(res.code).toBe('InvalidAction');
+  });
+
+  it('analyzeContractStorage inspects instance, WASM code TTL, storage_keys, and recommendations', async () => {
+    const wasmHash = Buffer.alloc(32, 0x11);
+    const instanceKey = xdr.LedgerKey.contractData(
+      new xdr.LedgerKeyContractData({
+        contract: new Address(CONTRACT_ID).toScAddress(),
+        key: xdr.ScVal.scvLedgerKeyContractInstance(),
+        durability: xdr.ContractDataDurability.persistent,
+      })
+    );
+    const instanceVal = xdr.LedgerEntryData.contractData(
+      new xdr.ContractDataEntry({
+        ext: xdr.ExtensionPoint.fromXdrObject({ v: 0 }),
+        contract: new Address(CONTRACT_ID).toScAddress(),
+        key: xdr.ScVal.scvLedgerKeyContractInstance(),
+        durability: xdr.ContractDataDurability.persistent,
+        val: xdr.ScVal.scvContractInstance(
+          new xdr.ScContractInstance({
+            executable: xdr.ContractExecutable.contractExecutableWasm(wasmHash),
+            storage: [
+              new xdr.ScMapEntry({
+                key: xdr.ScVal.scvSymbol('admin'),
+                val: xdr.ScVal.scvU32(1),
+              }),
+            ],
+          })
+        ),
+      })
+    );
+
+    const codeKey = xdr.LedgerKey.contractCode(
+      new xdr.LedgerKeyContractCode({ hash: wasmHash })
+    );
+    const codeVal = xdr.LedgerEntryData.contractCode(
+      new xdr.ContractCodeEntry({
+        ext: xdr.ContractCodeEntryExt.fromXdrObject({ v: 0 }),
+        hash: wasmHash,
+        code: Buffer.alloc(16, 0),
+      })
+    );
+
+    mockSorobanServer.getLatestLedger.mockResolvedValue({ sequence: 1000 });
+    mockSorobanServer.getLedgerEntries
+      .mockResolvedValueOnce({
+        entries: [
+          {
+            key: instanceKey,
+            val: instanceVal,
+            liveUntilLedgerSeq: 1200, // expiring soon (< 7 days)
+            lastModifiedLedgerSeq: 900,
+          },
+        ],
+      })
+      .mockResolvedValueOnce({
+        entries: [
+          {
+            key: codeKey,
+            val: codeVal,
+            liveUntilLedgerSeq: 1000, // expired
+            lastModifiedLedgerSeq: 800,
+          },
+        ],
+      });
+
+    const res = await analyzeContractStorage({
+      contract_id: CONTRACT_ID,
+      storage_keys: [{ key: 'counter', key_type: 'symbol', durability: 'persistent' }],
+      size_threshold_bytes: 10,
+      network: 'testnet',
+    });
+
+    expect(res.found_entries).toBe(2);
+    expect(res.entries.map((e) => e.storage_type)).toEqual([
+      'instance',
+      'wasm_code',
+    ]);
+    expect(res.instance_storage_entries).toEqual([{ key: 'admin', value: 1 }]);
+    expect(res.recommendations.some((r) => r.severity === 'high')).toBe(true);
+  });
+
+  it('inspectXdr and decodeXdr decode envelopes and TransactionResult', async () => {
+    const tx = makeSampleTx(Keypair.random().publicKey());
+    const inspected = await inspectXdr({ xdr: tx.toXDR(), network: 'testnet' });
+    expect(inspected.operations[0].type).toBe('payment');
+
+    const tr = new xdr.TransactionResult({
+      feeCharged: 100n,
+      result: xdr.TransactionResultResult.txSuccess([]),
+      ext: xdr.TransactionResultExt.fromXdrObject({ v: 0 }),
+    });
+    const decoded = await decodeXdr({
+      xdr: tr.toXDR('base64'),
+      type: 'TransactionResult',
+    });
+    expect((decoded.decoded as { result_code: string }).result_code).toBe(
+      'txSuccess'
+    );
+  });
+
+  it('buildTransaction builds payment, restore_footprint, extend_footprint_ttl, and auto_prepare', async () => {
+    const src = Keypair.random().publicKey();
+    const dst = Keypair.random().publicKey();
+    mockHorizonServer.loadAccount.mockResolvedValue(new Account(src, '50'));
+
+    const paymentRes = await buildTransaction({
+      source_account: src,
+      operations: [{ type: 'payment', destination: dst, amount: '10', asset_code: 'XLM' }],
+      timeout_seconds: 300,
+      auto_prepare: false,
+      network: 'testnet',
+    });
+    expect(paymentRes.unsigned_xdr).toBeTruthy();
+    expect(paymentRes.prepared).toBe(false);
+
+    const lk = xdr.LedgerKey.contractCode(
+      new xdr.LedgerKeyContractCode({ hash: Buffer.alloc(32, 1) })
+    ).toXDR('base64');
+
+    const extendRes = await buildTransaction({
+      source_account: src,
+      operations: [
+        { type: 'extend_footprint_ttl', extend_to: 50000, ledger_keys: [lk] },
+      ],
+      timeout_seconds: 300,
+      auto_prepare: false,
+      network: 'testnet',
+    });
+    expect(extendRes.unsigned_xdr).toBeTruthy();
+
+    // auto_prepare on invoke_contract
+    const dataBuilder = new SorobanDataBuilder()
+      .setResources(1000, 100, 50)
+      .setResourceFee(300);
+    mockSorobanServer.simulateTransaction.mockResolvedValueOnce({
+      id: 'sim-prep',
+      latestLedger: 100,
+      minResourceFee: '300',
+      transactionData: dataBuilder,
+      events: [],
+      result: { retval: xdr.ScVal.scvVoid(), auth: [] },
+      _parsed: true,
+    });
+
+    const prepRes = await buildTransaction({
+      source_account: src,
+      operations: [
+        {
+          type: 'invoke_contract',
+          contract_id: CONTRACT_ID,
+          method: 'hello',
+          args: [{ value: 'world', type: 'symbol' }],
+        },
+      ],
+      timeout_seconds: 300,
+      auto_prepare: true,
+      network: 'testnet',
+    });
+    expect(prepRes.prepared).toBe(true);
+    expect(prepRes.min_resource_fee_stroops).toBe('300');
+  });
+
+  it('submitTransaction blocks mainnet by default and decodes ERROR/SUCCESS on testnet', async () => {
+    const kp = Keypair.random();
+    const tx = makeSampleTx(kp.publicKey());
+
+    await expect(
+      submitTransaction({
+        xdr: tx.toXDR(),
+        sign: false,
+        auto_prepare: false,
+        wait_for_result: true,
+        wait_timeout_ms: 5000,
+        network: 'mainnet',
+      })
+    ).rejects.toThrow(SafetyPolicyError);
+
+    // ERROR response with decoded TransactionResult
+    mockSorobanServer.sendTransaction.mockResolvedValueOnce({
+      status: 'ERROR',
+      hash: 'c'.repeat(64),
+      errorResult: new xdr.TransactionResult({
+        feeCharged: 100n,
+        result: xdr.TransactionResultResult.txBadSeq(),
+        ext: xdr.TransactionResultExt.fromXdrObject({ v: 0 }),
+      }),
+    });
+
+    const origKey = config.stellarSecretKey;
+    config.stellarSecretKey = kp.secret();
+    try {
+      const errOut = await submitTransaction({
+        xdr: tx.toXDR(),
+        sign: true,
+        auto_prepare: false,
+        wait_for_result: true,
+        wait_timeout_ms: 5000,
+        network: 'testnet',
+      });
+      expect(errOut.status).toBe('ERROR');
+      expect(errOut.decoded_error?.result_code).toBe('txBadSeq');
+    } finally {
+      config.stellarSecretKey = origKey;
+    }
+
+    // SUCCESS response after polling
+    mockSorobanServer.sendTransaction.mockResolvedValueOnce({
+      status: 'PENDING',
+      hash: 'd'.repeat(64),
+    });
+    mockSorobanServer.getTransaction.mockResolvedValueOnce({
+      status: 'SUCCESS',
+      ledger: 999,
+      createdAt: 1700000001,
+    });
+
+    const okOut = await submitTransaction({
+      xdr: tx.toXDR(),
+      sign: false,
+      auto_prepare: false,
+      wait_for_result: true,
+      wait_timeout_ms: 5000,
+      network: 'testnet',
+    });
+    expect(okOut.status).toBe('SUCCESS');
+    expect(okOut.ledger).toBe(999);
+  });
+});
