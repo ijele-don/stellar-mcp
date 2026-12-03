@@ -192,7 +192,7 @@ export const TOOL_REGISTRY: ToolDefinition[] = [
   {
     name: 'decode_xdr',
     description:
-      'Decode base64-encoded Stellar XDR (TransactionEnvelope, ScVal, LedgerKey, LedgerEntryData, DiagnosticEvent, or SorobanTransactionData) into readable JSON.',
+      'Decode base64-encoded Stellar XDR (TransactionEnvelope, TransactionResult, TransactionMeta, SorobanAuthorizationEntry, ScVal, LedgerKey, LedgerEntryData, DiagnosticEvent, or SorobanTransactionData) into readable JSON.',
     zodSchema: DecodeXdrInputSchema,
     handler: decodeXdr,
     inputSchema: {
@@ -206,6 +206,9 @@ export const TOOL_REGISTRY: ToolDefinition[] = [
           type: 'string',
           enum: [
             'TransactionEnvelope',
+            'TransactionResult',
+            'TransactionMeta',
+            'SorobanAuthorizationEntry',
             'ScVal',
             'LedgerKey',
             'LedgerEntryData',

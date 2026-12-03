@@ -7,13 +7,19 @@ import {
   decodeLedgerEntryData,
   decodeLedgerKey,
   decodeScVal,
+  decodeSorobanAuthEntry,
   decodeTransactionEnvelope,
+  decodeTransactionMeta,
+  decodeTransactionResult,
 } from '../services/xdr-decoder.js';
 import { toJsonSafe } from '../utils/json.js';
 import { NetworkOverrideSchema } from './schemas.js';
 
 export const XdrTypeSchema = z.enum([
   'TransactionEnvelope',
+  'TransactionResult',
+  'TransactionMeta',
+  'SorobanAuthorizationEntry',
   'ScVal',
   'LedgerKey',
   'LedgerEntryData',
@@ -35,6 +41,21 @@ export async function decodeXdr(input: DecodeXdrInput) {
       return {
         type: input.type,
         decoded: decodeTransactionEnvelope(input.xdr, input.network),
+      };
+    case 'TransactionResult':
+      return {
+        type: input.type,
+        decoded: decodeTransactionResult(input.xdr),
+      };
+    case 'TransactionMeta':
+      return {
+        type: input.type,
+        decoded: decodeTransactionMeta(input.xdr),
+      };
+    case 'SorobanAuthorizationEntry':
+      return {
+        type: input.type,
+        decoded: decodeSorobanAuthEntry(input.xdr),
       };
     case 'ScVal':
       return {

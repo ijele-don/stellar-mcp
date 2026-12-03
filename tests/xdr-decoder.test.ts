@@ -1,5 +1,6 @@
 import {
   Account,
+  Address,
   Asset,
   BASE_FEE,
   Keypair,
@@ -11,11 +12,17 @@ import {
 } from '@stellar/stellar-sdk';
 import { describe, expect, it } from 'vitest';
 
+import { ValidationError, XdrDecodeError } from '../src/errors.js';
 import {
+  convertJsonToScVal,
+  decodeLedgerEntryData,
   decodeLedgerKey,
   decodeScVal,
+  decodeSorobanAuthEntry,
   decodeSorobanError,
   decodeTransactionEnvelope,
+  decodeTransactionMeta,
+  decodeTransactionResult,
 } from '../src/services/xdr-decoder.js';
 
 describe('xdr-decoder service', () => {
@@ -89,5 +96,94 @@ describe('xdr-decoder service', () => {
     const decoded = decodeLedgerKey(lk.toXDR('base64'));
     expect(decoded.type).toBe('account');
     expect(decoded.account_id).toBe(kp.publicKey());
+  });
+
+  it('throws XdrDecodeError on invalid base64 ScVal', () => {
+    expect(() => decodeScVal('not-valid-xdr!!!')).toThrow(XdrDecodeError);
+  });
+
+  it('decodes TTL LedgerEntryData', () => {
+    const ttlEntry = xdr.LedgerEntryData.ttl(
+      new xdr.TtlEntry({
+        keyHash: Buffer.alloc(32, 0xab),
+        liveUntilLedgerSeq: 123456,
+      })
+    );
+    const decoded = decodeLedgerEntryData(ttlEntry.toXDR('base64')) as Record<
+      string,
+      unknown
+    >;
+    expect(decoded.type).toBe('ttl');
+    expect(decoded.live_until_ledger_seq).toBe(123456);
+    expect(decoded.key_hash).toBe('ab'.repeat(32));
+  });
+
+  it('decodes TransactionResult XDR', () => {
+    const tr = new xdr.TransactionResult({
+      feeCharged: 100n,
+      result: xdr.TransactionResultResult.txBadAuth(),
+      ext: xdr.TransactionResultExt.fromXdrObject({ v: 0 }),
+    });
+    const decoded = decodeTransactionResult(tr.toXDR('base64'));
+    expect(decoded.fee_charged).toBe('100');
+    expect(decoded.result_code).toBe('txBadAuth');
+  });
+
+  it('decodes TransactionMeta v3 XDR', () => {
+    const meta = xdr.TransactionMeta.v3(
+      new xdr.TransactionMetaV3({
+        ext: xdr.ExtensionPoint.fromXdrObject({ v: 0 }),
+        txChangesBefore: [],
+        operations: [],
+        txChangesAfter: [],
+        sorobanMeta: new xdr.SorobanTransactionMeta({
+          ext: xdr.SorobanTransactionMetaExt.fromXdrObject({ v: 0 }),
+          events: [],
+          returnValue: xdr.ScVal.scvU32(42),
+          diagnosticEvents: [],
+        }),
+      })
+    );
+    const decoded = decodeTransactionMeta(meta.toXDR('base64'));
+    expect(decoded.version).toBe('v3');
+    expect(decoded.return_value).toBe(42);
+  });
+
+  it('decodes SorobanAuthorizationEntry XDR', () => {
+    const contractId = 'CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC';
+    const entry = new xdr.SorobanAuthorizationEntry({
+      credentials: xdr.SorobanCredentials.sorobanCredentialsSourceAccount(),
+      rootInvocation: new xdr.SorobanAuthorizedInvocation({
+        function:
+          xdr.SorobanAuthorizedFunction.sorobanAuthorizedFunctionTypeContractFn(
+            new xdr.InvokeContractArgs({
+              contractAddress: new Address(contractId).toScAddress(),
+              functionName: 'transfer',
+              args: [xdr.ScVal.scvU32(7)],
+            })
+          ),
+        subInvocations: [],
+      }),
+    });
+    const decoded = decodeSorobanAuthEntry(entry.toXDR('base64'));
+    expect(decoded.credentials_type).toBe('sorobanCredentialsSourceAccount');
+    expect(decoded.root_invocation.contract_id).toBe(contractId);
+    expect(decoded.root_invocation.function_name).toBe('transfer');
+    expect(decoded.root_invocation.args).toEqual([7]);
+  });
+
+  it('converts JSON values to ScVal with and without type hints', () => {
+    const g = Keypair.random().publicKey();
+    expect(decodeScVal(convertJsonToScVal(g))).toBe(g);
+    expect(decodeScVal(convertJsonToScVal('100000000000000000000', 'i128'))).toBe(
+      '100000000000000000000'
+    );
+    expect(decodeScVal(convertJsonToScVal('deadbeef', 'bytes'))).toBe(
+      'deadbeef'
+    );
+    expect(decodeScVal(convertJsonToScVal('hello', 'symbol'))).toBe('hello');
+    expect(() => convertJsonToScVal('bad-address', 'address')).toThrow(
+      ValidationError
+    );
   });
 });

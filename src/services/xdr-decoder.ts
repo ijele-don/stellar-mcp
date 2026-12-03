@@ -4,19 +4,30 @@ import {
   StrKey,
   Transaction,
   TransactionBuilder,
+  nativeToScVal,
   scValToNative,
   xdr,
 } from '@stellar/stellar-sdk';
 
 import { type NetworkName } from '../config.js';
-import { XdrDecodeError } from '../errors.js';
+import { ValidationError, XdrDecodeError } from '../errors.js';
 import { toJsonSafe } from '../utils/json.js';
 import { XdrInspector, type InspectionReport } from './inspector.js';
 import { resolveNetworkConfig } from './networks.js';
 
 export function decodeScVal(input: xdr.ScVal | string): unknown {
-  const scVal =
-    typeof input === 'string' ? xdr.ScVal.fromXDR(input, 'base64') : input;
+  let scVal: xdr.ScVal;
+  if (typeof input === 'string') {
+    try {
+      scVal = xdr.ScVal.fromXDR(input, 'base64');
+    } catch (err) {
+      throw new XdrDecodeError(
+        `Failed to decode ScVal XDR: ${(err as Error).message}`
+      );
+    }
+  } else {
+    scVal = input;
+  }
 
   try {
     return toJsonSafe(scValToNative(scVal));
@@ -116,9 +127,76 @@ export function decodeLedgerEntryData(xdrBase64: string): unknown {
       };
     }
 
+    if (entry.type === 'account') {
+      const acc = entry.account;
+      const accountId =
+        acc.accountId.type === 'publicKeyTypeEd25519'
+          ? StrKey.encodeEd25519PublicKey(acc.accountId.ed25519.value)
+          : acc.accountId.type;
+      return {
+        type: entry.type,
+        account_id: accountId,
+        balance_stroops: acc.balance.toString(),
+        seq_num: acc.seqNum.toString(),
+        num_sub_entries: acc.numSubEntries,
+        flags: acc.flags,
+        thresholds: Buffer.from(acc.thresholds.value).toString('hex'),
+      };
+    }
+
+    if (entry.type === 'trustline') {
+      const tl = entry.trustLine;
+      const accountId =
+        tl.accountId.type === 'publicKeyTypeEd25519'
+          ? StrKey.encodeEd25519PublicKey(tl.accountId.ed25519.value)
+          : tl.accountId.type;
+      return {
+        type: entry.type,
+        account_id: accountId,
+        asset: toJsonSafe(tl.asset.toJson()),
+        balance: tl.balance.toString(),
+        limit: tl.limit.toString(),
+        flags: tl.flags,
+      };
+    }
+
+    if (entry.type === 'ttl') {
+      const ttl = entry.ttl;
+      return {
+        type: entry.type,
+        key_hash: Buffer.from(ttl.keyHash.value).toString('hex'),
+        live_until_ledger_seq: ttl.liveUntilLedgerSeq,
+      };
+    }
+
+    if (entry.type === 'offer') {
+      const offer = entry.offer;
+      const sellerId =
+        offer.sellerId.type === 'publicKeyTypeEd25519'
+          ? StrKey.encodeEd25519PublicKey(offer.sellerId.ed25519.value)
+          : offer.sellerId.type;
+      return {
+        type: entry.type,
+        seller_id: sellerId,
+        offer_id: offer.offerId.toString(),
+        amount: offer.amount.toString(),
+        price: { n: offer.price.n, d: offer.price.d },
+      };
+    }
+
+    if (entry.type === 'claimableBalance') {
+      const cb = entry.claimableBalance;
+      return {
+        type: entry.type,
+        balance_id: toJsonSafe(cb.balanceId.toJson()),
+        asset: toJsonSafe(cb.asset.toJson()),
+        amount: cb.amount.toString(),
+      };
+    }
+
     return {
       type: entry.type,
-      raw_xdr: xdrBase64,
+      decoded: toJsonSafe(entry.toJson()),
     };
   } catch (err) {
     throw new XdrDecodeError(
@@ -332,5 +410,266 @@ function formatScAddress(addr: xdr.ScAddress): string {
     return Address.fromScAddress(addr).toString();
   } catch {
     return addr.type;
+  }
+}
+
+export interface DecodedTransactionResult {
+  fee_charged: string;
+  result_code: string;
+  operation_results?: unknown[];
+}
+
+export function decodeTransactionResult(
+  input: xdr.TransactionResult | string
+): DecodedTransactionResult {
+  let tr: xdr.TransactionResult;
+  try {
+    tr =
+      typeof input === 'string'
+        ? xdr.TransactionResult.fromXDR(input, 'base64')
+        : input;
+  } catch (err) {
+    throw new XdrDecodeError(
+      `Failed to decode TransactionResult XDR: ${(err as Error).message}`
+    );
+  }
+
+  const res = tr.result;
+  let operationResults: unknown[] | undefined;
+  if (res.type === 'txSuccess' || res.type === 'txFailed') {
+    operationResults = res.results.map((opRes) => toJsonSafe(opRes.toJson()));
+  } else if (
+    res.type === 'txFeeBumpInnerSuccess' ||
+    res.type === 'txFeeBumpInnerFailed'
+  ) {
+    const inner = res.innerResultPair.result.result;
+    if (inner.type === 'txSuccess' || inner.type === 'txFailed') {
+      operationResults = inner.results.map((opRes) => toJsonSafe(opRes.toJson()));
+    }
+  }
+
+  return {
+    fee_charged: tr.feeCharged.toString(),
+    result_code: res.type,
+    ...(operationResults ? { operation_results: operationResults } : {}),
+  };
+}
+
+export interface DecodedTransactionMeta {
+  version: string;
+  diagnostic_events: DecodedEvent[];
+  contract_events: unknown[];
+  return_value?: unknown;
+}
+
+export function decodeTransactionMeta(
+  input: xdr.TransactionMeta | string
+): DecodedTransactionMeta {
+  let meta: xdr.TransactionMeta;
+  try {
+    meta =
+      typeof input === 'string'
+        ? xdr.TransactionMeta.fromXDR(input, 'base64')
+        : input;
+  } catch (err) {
+    throw new XdrDecodeError(
+      `Failed to decode TransactionMeta XDR: ${(err as Error).message}`
+    );
+  }
+
+  let diagnosticEvents: DecodedEvent[] = [];
+  let contractEvents: unknown[] = [];
+  let returnValue: unknown;
+
+  if (meta.type === 'v3') {
+    const sorobanMeta = meta.v3.sorobanMeta;
+    if (sorobanMeta) {
+      diagnosticEvents = decodeDiagnosticEvents(sorobanMeta.diagnosticEvents);
+      contractEvents = sorobanMeta.events.map((ev) => ({
+        type: ev.type.name,
+        ...(ev.contractId
+          ? { contract_id: StrKey.encodeContract(Buffer.from(ev.contractId.value)) }
+          : {}),
+        ...(ev.body.type === 'v0'
+          ? {
+              topics: ev.body.v0.topics.map((t) => decodeScVal(t)),
+              data: decodeScVal(ev.body.v0.data),
+            }
+          : {}),
+      }));
+      returnValue = decodeScVal(sorobanMeta.returnValue);
+    }
+  } else if (meta.type === 'v4') {
+    diagnosticEvents = decodeDiagnosticEvents(meta.v4.diagnosticEvents);
+    for (const opMeta of meta.v4.operations) {
+      for (const ev of opMeta.events) {
+        contractEvents.push({
+          type: ev.type.name,
+          ...(ev.contractId
+            ? { contract_id: StrKey.encodeContract(Buffer.from(ev.contractId.value)) }
+            : {}),
+          ...(ev.body.type === 'v0'
+            ? {
+                topics: ev.body.v0.topics.map((t) => decodeScVal(t)),
+                data: decodeScVal(ev.body.v0.data),
+              }
+            : {}),
+        });
+      }
+    }
+    if (meta.v4.sorobanMeta?.returnValue) {
+      returnValue = decodeScVal(meta.v4.sorobanMeta.returnValue);
+    }
+  }
+
+  return {
+    version: meta.type,
+    diagnostic_events: diagnosticEvents,
+    contract_events: contractEvents,
+    ...(returnValue !== undefined ? { return_value: returnValue } : {}),
+  };
+}
+
+export interface DecodedAuthorizedInvocation {
+  function_type: string;
+  contract_id?: string;
+  function_name?: string;
+  args?: unknown[];
+  sub_invocations: DecodedAuthorizedInvocation[];
+}
+
+function decodeAuthorizedInvocation(
+  inv: xdr.SorobanAuthorizedInvocation
+): DecodedAuthorizedInvocation {
+  const fn = inv.function;
+  const subInvocations = inv.subInvocations.map(decodeAuthorizedInvocation);
+
+  if (fn.type === 'sorobanAuthorizedFunctionTypeContractFn') {
+    const cf = fn.contractFn;
+    return {
+      function_type: fn.type,
+      contract_id: formatScAddress(cf.contractAddress),
+      function_name: cf.functionName.toString(),
+      args: cf.args.map((a) => decodeScVal(a)),
+      sub_invocations: subInvocations,
+    };
+  }
+
+  return {
+    function_type: fn.type,
+    sub_invocations: subInvocations,
+  };
+}
+
+export interface DecodedSorobanAuthEntry {
+  credentials_type: string;
+  address?: string;
+  nonce?: string;
+  signature_expiration_ledger?: number;
+  root_invocation: DecodedAuthorizedInvocation;
+}
+
+export function decodeSorobanAuthEntry(
+  input: xdr.SorobanAuthorizationEntry | string
+): DecodedSorobanAuthEntry {
+  let entry: xdr.SorobanAuthorizationEntry;
+  try {
+    entry =
+      typeof input === 'string'
+        ? xdr.SorobanAuthorizationEntry.fromXDR(input, 'base64')
+        : input;
+  } catch (err) {
+    throw new XdrDecodeError(
+      `Failed to decode SorobanAuthorizationEntry XDR: ${(err as Error).message}`
+    );
+  }
+
+  const creds = entry.credentials;
+  const result: DecodedSorobanAuthEntry = {
+    credentials_type: creds.type,
+    root_invocation: decodeAuthorizedInvocation(entry.rootInvocation),
+  };
+
+  if (creds.type === 'sorobanCredentialsAddress') {
+    result.address = formatScAddress(creds.address.address);
+    result.nonce = creds.address.nonce.toString();
+    result.signature_expiration_ledger = creds.address.signatureExpirationLedger;
+  } else if (creds.type === 'sorobanCredentialsAddressV2') {
+    result.address = formatScAddress(creds.addressV2.address);
+    result.nonce = creds.addressV2.nonce.toString();
+    result.signature_expiration_ledger =
+      creds.addressV2.signatureExpirationLedger;
+  } else if (creds.type === 'sorobanCredentialsAddressWithDelegates') {
+    const addrCreds = creds.addressWithDelegates.addressCredentials;
+    result.address = formatScAddress(addrCreds.address);
+    result.nonce = addrCreds.nonce.toString();
+    result.signature_expiration_ledger = addrCreds.signatureExpirationLedger;
+  }
+
+  return result;
+}
+
+function parseBytesInput(value: unknown): Uint8Array {
+  if (value instanceof Uint8Array) {
+    return value;
+  }
+  if (typeof value !== 'string') {
+    throw new Error('Expected hex or base64 string for bytes');
+  }
+  const trimmed = value.trim();
+  const hexCandidate = trimmed.startsWith('0x') ? trimmed.slice(2) : trimmed;
+  if (/^[0-9a-fA-F]+$/.test(hexCandidate) && hexCandidate.length % 2 === 0) {
+    return Buffer.from(hexCandidate, 'hex');
+  }
+  return Buffer.from(trimmed, 'base64');
+}
+
+export function convertJsonToScVal(
+  value: unknown,
+  typeHint?: string
+): xdr.ScVal {
+  try {
+    if (!typeHint) {
+      if (
+        typeof value === 'string' &&
+        (StrKey.isValidEd25519PublicKey(value) || StrKey.isValidContract(value))
+      ) {
+        return new Address(value).toScVal();
+      }
+      return nativeToScVal(value);
+    }
+
+    switch (typeHint) {
+      case 'address':
+        return new Address(String(value)).toScVal();
+      case 'symbol':
+        return xdr.ScVal.scvSymbol(String(value));
+      case 'string':
+        return xdr.ScVal.scvString(String(value));
+      case 'bool':
+        return xdr.ScVal.scvBool(Boolean(value));
+      case 'void':
+        return xdr.ScVal.scvVoid();
+      case 'u32':
+      case 'i32':
+        return nativeToScVal(Number(value), { type: typeHint });
+      case 'u64':
+      case 'i64':
+      case 'u128':
+      case 'i128':
+      case 'u256':
+      case 'i256':
+        return nativeToScVal(BigInt(String(value)), { type: typeHint });
+      case 'bytes':
+      case 'bytesN':
+        return xdr.ScVal.scvBytes(parseBytesInput(value));
+      default:
+        return nativeToScVal(value, { type: typeHint as never });
+    }
+  } catch (err) {
+    throw new ValidationError(
+      `Failed to convert value to ScVal${typeHint ? ` (type: ${typeHint})` : ''}: ${(err as Error).message}`,
+      { value, typeHint }
+    );
   }
 }
