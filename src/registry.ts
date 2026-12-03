@@ -280,7 +280,7 @@ export const TOOL_REGISTRY: ToolDefinition[] = [
   {
     name: 'build_transaction',
     description:
-      'Build an unsigned Stellar/Soroban TransactionEnvelope XDR (payment, change_trust, or invoke_contract) with automatic sequence lookup and safety inspection.',
+      'Build an unsigned Stellar/Soroban TransactionEnvelope XDR (payment, change_trust, invoke_contract, restore_footprint, or extend_footprint_ttl) with automatic sequence lookup, optional Soroban auto_prepare, and safety inspection.',
     zodSchema: BuildTransactionInputSchema,
     handler: buildTransaction,
     inputSchema: {
@@ -292,8 +292,86 @@ export const TOOL_REGISTRY: ToolDefinition[] = [
         },
         operations: {
           type: 'array',
-          description: 'Array of operations (payment, change_trust, invoke_contract)',
-          items: { type: 'object' },
+          description:
+            'Array of operations (payment, change_trust, invoke_contract, restore_footprint, extend_footprint_ttl)',
+          items: {
+            oneOf: [
+              {
+                type: 'object',
+                properties: {
+                  type: { type: 'string', enum: ['payment'] },
+                  destination: { type: 'string', description: 'Destination account (G...)' },
+                  amount: { type: 'string', description: 'Amount string (up to 7 decimals)' },
+                  asset_code: { type: 'string', default: 'XLM' },
+                  asset_issuer: { type: 'string', description: 'Issuer (G...) for non-XLM assets' },
+                },
+                required: ['type', 'destination', 'amount'],
+              },
+              {
+                type: 'object',
+                properties: {
+                  type: { type: 'string', enum: ['change_trust'] },
+                  asset_code: { type: 'string' },
+                  asset_issuer: { type: 'string' },
+                  limit: { type: 'string' },
+                },
+                required: ['type', 'asset_code', 'asset_issuer'],
+              },
+              {
+                type: 'object',
+                properties: {
+                  type: { type: 'string', enum: ['invoke_contract'] },
+                  contract_id: { type: 'string', description: 'Contract ID (C...)' },
+                  method: { type: 'string', description: 'Contract function name' },
+                  args: {
+                    type: 'array',
+                    items: {
+                      type: 'object',
+                      properties: {
+                        value: {},
+                        type: {
+                          type: 'string',
+                          description:
+                            'Optional ScVal type hint (address, symbol, string, bool, void, u32, i32, u64, i64, u128, i128, u256, i256, bytes, bytesN)',
+                        },
+                      },
+                      required: ['value'],
+                    },
+                  },
+                },
+                required: ['type', 'contract_id', 'method'],
+              },
+              {
+                type: 'object',
+                properties: {
+                  type: { type: 'string', enum: ['restore_footprint'] },
+                  soroban_data_xdr: {
+                    type: 'string',
+                    description: 'Optional base64 SorobanTransactionData XDR',
+                  },
+                  ledger_keys: {
+                    type: 'array',
+                    items: { type: 'string' },
+                    description: 'Optional base64 LedgerKey XDRs to restore',
+                  },
+                },
+                required: ['type'],
+              },
+              {
+                type: 'object',
+                properties: {
+                  type: { type: 'string', enum: ['extend_footprint_ttl'] },
+                  extend_to: { type: 'number', description: 'Ledgers to extend TTL to' },
+                  ledger_keys: {
+                    type: 'array',
+                    items: { type: 'string' },
+                    description: 'Base64 LedgerKey XDRs to extend',
+                  },
+                },
+                required: ['type', 'extend_to', 'ledger_keys'],
+              },
+            ],
+          },
         },
         memo: {
           type: 'string',
@@ -307,6 +385,12 @@ export const TOOL_REGISTRY: ToolDefinition[] = [
           type: 'number',
           default: 300,
           description: 'Transaction timeout in seconds (default 300)',
+        },
+        auto_prepare: {
+          type: 'boolean',
+          default: false,
+          description:
+            'Simulate and assemble Soroban footprint, resource limits, and auth entries automatically',
         },
         network: NETWORK_JSON_PROPERTY,
       },
@@ -331,6 +415,12 @@ export const TOOL_REGISTRY: ToolDefinition[] = [
           default: false,
           description:
             'Sign in-process using STELLAR_SECRET_KEY before submitting (non-mainnet only by default)',
+        },
+        auto_prepare: {
+          type: 'boolean',
+          default: false,
+          description:
+            'Simulate and assemble Soroban resources/auth before signing and submitting',
         },
         wait_for_result: {
           type: 'boolean',

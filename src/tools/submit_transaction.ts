@@ -1,5 +1,6 @@
 import {
   Keypair,
+  Transaction,
   TransactionBuilder,
   rpc,
 } from '@stellar/stellar-sdk';
@@ -7,12 +8,17 @@ import { z } from 'zod';
 
 import { config } from '../config.js';
 import { NetworkError, ValidationError, XdrDecodeError } from '../errors.js';
+import { XdrInspector } from '../services/inspector.js';
 import {
   assertWriteAllowed,
   getHorizonServer,
   getSorobanServer,
   resolveNetworkConfig,
 } from '../services/networks.js';
+import {
+  decodeTransactionMeta,
+  decodeTransactionResult,
+} from '../services/xdr-decoder.js';
 import { NetworkOverrideSchema } from './schemas.js';
 
 export const SubmitTransactionInputSchema = z.object({
@@ -26,6 +32,10 @@ export const SubmitTransactionInputSchema = z.object({
     .describe(
       'Sign in-process using STELLAR_SECRET_KEY (only allowed on non-mainnet unless ALLOW_MAINNET_WRITES=true)'
     ),
+  auto_prepare: z
+    .boolean()
+    .default(false)
+    .describe('Simulate and assemble Soroban resources/auth before signing and submitting'),
   wait_for_result: z
     .boolean()
     .default(true)
@@ -54,6 +64,21 @@ export async function submitTransaction(input: SubmitTransactionInput) {
     );
   }
 
+  const server = getSorobanServer(network);
+
+  if (input.auto_prepare && tx instanceof Transaction) {
+    try {
+      tx = await server.prepareTransaction(tx);
+    } catch (err) {
+      throw new NetworkError(
+        `Soroban RPC prepareTransaction failed on ${network}: ${(err as Error).message}`,
+        { network }
+      );
+    }
+  }
+
+  const inspection = new XdrInspector(tx).inspect();
+
   if (input.sign) {
     if (!config.stellarSecretKey) {
       throw new ValidationError(
@@ -64,17 +89,20 @@ export async function submitTransaction(input: SubmitTransactionInput) {
     tx.sign(kp);
   }
 
-  const server = getSorobanServer(network);
-
   try {
     const sendRes = await server.sendTransaction(tx);
 
     if (sendRes.status === 'ERROR') {
+      const errorResultXdr = sendRes.errorResult?.toXDR('base64');
       return {
         network,
         hash: sendRes.hash,
         status: sendRes.status,
-        error_result_xdr: sendRes.errorResult?.toXDR('base64'),
+        inspection,
+        ...(errorResultXdr ? { error_result_xdr: errorResultXdr } : {}),
+        ...(sendRes.errorResult
+          ? { decoded_error: decodeTransactionResult(sendRes.errorResult) }
+          : {}),
       };
     }
 
@@ -83,6 +111,7 @@ export async function submitTransaction(input: SubmitTransactionInput) {
         network,
         hash: sendRes.hash,
         status: sendRes.status,
+        inspection,
       };
     }
 
@@ -90,12 +119,24 @@ export async function submitTransaction(input: SubmitTransactionInput) {
     while (Date.now() < deadline) {
       const txRes = await server.getTransaction(sendRes.hash);
       if (txRes.status !== rpc.Api.GetTransactionStatus.NOT_FOUND) {
+        const decodedResult = txRes.resultXdr
+          ? decodeTransactionResult(txRes.resultXdr)
+          : undefined;
+        const decodedMeta = txRes.resultMetaXdr
+          ? decodeTransactionMeta(txRes.resultMetaXdr)
+          : undefined;
+
         return {
           network,
           hash: sendRes.hash,
           status: txRes.status,
           ledger: txRes.ledger,
           created_at: txRes.createdAt,
+          inspection,
+          ...(decodedResult ? { result: decodedResult } : {}),
+          ...(decodedMeta && decodedMeta.diagnostic_events.length > 0
+            ? { diagnostic_events: decodedMeta.diagnostic_events }
+            : {}),
         };
       }
       await new Promise((r) => setTimeout(r, 1500));
@@ -105,6 +146,7 @@ export async function submitTransaction(input: SubmitTransactionInput) {
       network,
       hash: sendRes.hash,
       status: 'PENDING_TIMEOUT',
+      inspection,
       note: 'Transaction submitted but did not finalize within wait_timeout_ms. Check with get_transaction.',
     };
   } catch (rpcErr) {
@@ -117,6 +159,7 @@ export async function submitTransaction(input: SubmitTransactionInput) {
         hash: res.hash,
         status: res.successful ? 'SUCCESS' : 'FAILED',
         ledger: res.ledger,
+        inspection,
       };
     } catch (horizonErr) {
       throw new NetworkError(

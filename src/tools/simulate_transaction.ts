@@ -1,4 +1,4 @@
-import { TransactionBuilder, rpc } from '@stellar/stellar-sdk';
+import { Transaction, TransactionBuilder, rpc } from '@stellar/stellar-sdk';
 import { z } from 'zod';
 
 import { NetworkError, XdrDecodeError } from '../errors.js';
@@ -8,6 +8,7 @@ import {
   decodeDiagnosticEvents,
   decodeLedgerKey,
   decodeScVal,
+  decodeSorobanAuthEntry,
   decodeSorobanError,
 } from '../services/xdr-decoder.js';
 import { ContractIdSchema, NetworkOverrideSchema } from './schemas.js';
@@ -99,6 +100,16 @@ export async function simulateTransaction(input: SimulateTransactionInput) {
   const resources = okRes.transactionData.build().resources;
   const footprint = resources.footprint;
   const minFeeStroops = Number(okRes.minResourceFee || '0');
+  const auth = (okRes.result?.auth ?? []).map((a) => decodeSorobanAuthEntry(a));
+
+  let preparedXdr: string | undefined;
+  if (tx instanceof Transaction) {
+    try {
+      preparedXdr = rpc.assembleTransaction(tx, okRes).build().toXDR();
+    } catch {
+      // Non-Soroban transactions may not assemble; omit prepared_xdr.
+    }
+  }
 
   return {
     status: 'success' as const,
@@ -114,10 +125,12 @@ export async function simulateTransaction(input: SimulateTransactionInput) {
     ...(okRes.result?.retval
       ? { return_value: decodeScVal(okRes.result.retval) }
       : {}),
+    auth,
     footprint: {
       read_only: footprint.readOnly.map((k) => decodeLedgerKey(k)),
       read_write: footprint.readWrite.map((k) => decodeLedgerKey(k)),
     },
     events: okRes.events ? decodeDiagnosticEvents(okRes.events) : [],
+    ...(preparedXdr ? { prepared_xdr: preparedXdr } : {}),
   };
 }

@@ -2,15 +2,26 @@ import {
   Asset,
   BASE_FEE,
   Contract,
+  Memo,
   Operation,
+  SorobanDataBuilder,
   TransactionBuilder,
-  nativeToScVal,
+  rpc,
+  xdr,
 } from '@stellar/stellar-sdk';
 import { z } from 'zod';
 
-import { NetworkError, ValidationError } from '../errors.js';
+import { NetworkError, ValidationError, XdrDecodeError } from '../errors.js';
 import { XdrInspector } from '../services/inspector.js';
-import { getHorizonServer, resolveNetworkConfig } from '../services/networks.js';
+import {
+  getHorizonServer,
+  getSorobanServer,
+  resolveNetworkConfig,
+} from '../services/networks.js';
+import {
+  convertJsonToScVal,
+  decodeSorobanError,
+} from '../services/xdr-decoder.js';
 import {
   AccountIdSchema,
   ContractIdSchema,
@@ -50,6 +61,32 @@ const InvokeContractOpSchema = z.object({
     .default([]),
 });
 
+const RestoreFootprintOpSchema = z.object({
+  type: z.literal('restore_footprint'),
+  soroban_data_xdr: z
+    .string()
+    .min(1)
+    .optional()
+    .describe('Optional base64 SorobanTransactionData XDR (e.g. from simulate_transaction restore_preamble)'),
+  ledger_keys: z
+    .array(z.string().min(1))
+    .optional()
+    .describe('Optional base64 LedgerKey XDRs to restore (placed in readWrite footprint)'),
+});
+
+const ExtendFootprintTtlOpSchema = z.object({
+  type: z.literal('extend_footprint_ttl'),
+  extend_to: z
+    .number()
+    .int()
+    .positive()
+    .describe('Target ledger sequence delta / ledgers to extend TTL to'),
+  ledger_keys: z
+    .array(z.string().min(1))
+    .min(1, 'At least one LedgerKey XDR is required for extend_footprint_ttl')
+    .describe('Base64 LedgerKey XDRs whose TTL should be extended (placed in readOnly footprint)'),
+});
+
 export const BuildTransactionInputSchema = z.object({
   source_account: AccountIdSchema,
   operations: z
@@ -58,6 +95,8 @@ export const BuildTransactionInputSchema = z.object({
         PaymentOpSchema,
         ChangeTrustOpSchema,
         InvokeContractOpSchema,
+        RestoreFootprintOpSchema,
+        ExtendFootprintTtlOpSchema,
       ])
     )
     .min(1, 'At least one operation is required')
@@ -65,6 +104,10 @@ export const BuildTransactionInputSchema = z.object({
   memo: z.string().max(28).optional(),
   fee_stroops: z.string().regex(/^\d+$/).optional(),
   timeout_seconds: z.number().int().min(10).max(3600).default(300),
+  auto_prepare: z
+    .boolean()
+    .default(false)
+    .describe('Automatically simulate & assemble Soroban footprint, resource limits, and auth entries'),
   network: NetworkOverrideSchema,
 });
 
@@ -101,6 +144,8 @@ export async function buildTransaction(input: BuildTransactionInput) {
     networkPassphrase,
   });
 
+  let hasSorobanOp = false;
+
   for (const op of input.operations) {
     if (op.type === 'payment') {
       builder.addOperation(
@@ -118,23 +163,103 @@ export async function buildTransaction(input: BuildTransactionInput) {
         })
       );
     } else if (op.type === 'invoke_contract') {
+      hasSorobanOp = true;
       const contract = new Contract(op.contract_id);
-      const scArgs = op.args.map((a) =>
-        a.type
-          ? nativeToScVal(a.value, { type: a.type as never })
-          : nativeToScVal(a.value)
-      );
+      const scArgs = op.args.map((a) => convertJsonToScVal(a.value, a.type));
       builder.addOperation(contract.call(op.method, ...scArgs));
+    } else if (op.type === 'restore_footprint') {
+      hasSorobanOp = true;
+      builder.addOperation(Operation.restoreFootprint({}));
+      if (op.soroban_data_xdr) {
+        try {
+          builder.setSorobanData(
+            xdr.SorobanTransactionData.fromXDR(op.soroban_data_xdr, 'base64')
+          );
+        } catch (err) {
+          throw new XdrDecodeError(
+            `Invalid soroban_data_xdr: ${(err as Error).message}`
+          );
+        }
+      } else if (op.ledger_keys && op.ledger_keys.length > 0) {
+        const parsedKeys = op.ledger_keys.map((k) => {
+          try {
+            return xdr.LedgerKey.fromXDR(k, 'base64');
+          } catch (err) {
+            throw new XdrDecodeError(
+              `Invalid LedgerKey XDR in restore_footprint: ${(err as Error).message}`
+            );
+          }
+        });
+        builder.setSorobanData(
+          new SorobanDataBuilder().setReadWrite(parsedKeys).build()
+        );
+      }
+    } else if (op.type === 'extend_footprint_ttl') {
+      hasSorobanOp = true;
+      builder.addOperation(
+        Operation.extendFootprintTtl({ extendTo: op.extend_to })
+      );
+      const parsedKeys = op.ledger_keys.map((k) => {
+        try {
+          return xdr.LedgerKey.fromXDR(k, 'base64');
+        } catch (err) {
+          throw new XdrDecodeError(
+            `Invalid LedgerKey XDR in extend_footprint_ttl: ${(err as Error).message}`
+          );
+        }
+      });
+      builder.setSorobanData(
+        new SorobanDataBuilder().setReadOnly(parsedKeys).build()
+      );
     }
   }
 
   if (input.memo) {
-    const { Memo } = await import('@stellar/stellar-sdk');
     builder.addMemo(Memo.text(input.memo));
   }
 
   builder.setTimeout(input.timeout_seconds);
-  const tx = builder.build();
+  let tx = builder.build();
+
+  let prepared = false;
+  let minResourceFeeStroops: string | undefined;
+  let restoreNeeded = false;
+  let restorePreamble:
+    | { min_resource_fee: string; transaction_data_xdr: string }
+    | undefined;
+  let simulationError: string | undefined;
+  let simulationDiagnosis: ReturnType<typeof decodeSorobanError> | undefined;
+
+  if (input.auto_prepare && hasSorobanOp) {
+    const server = getSorobanServer(network);
+    let simRes: rpc.Api.SimulateTransactionResponse;
+    try {
+      simRes = await server.simulateTransaction(tx);
+    } catch (err) {
+      throw new NetworkError(
+        `Soroban RPC auto_prepare failed on ${network}: ${(err as Error).message}`,
+        { network }
+      );
+    }
+
+    if (rpc.Api.isSimulationSuccess(simRes)) {
+      tx = rpc.assembleTransaction(tx, simRes).build();
+      prepared = true;
+      minResourceFeeStroops = simRes.minResourceFee;
+    } else if (rpc.Api.isSimulationRestore(simRes)) {
+      restoreNeeded = true;
+      restorePreamble = {
+        min_resource_fee: simRes.restorePreamble.minResourceFee,
+        transaction_data_xdr: simRes.restorePreamble.transactionData
+          .build()
+          .toXDR('base64'),
+      };
+    } else if (rpc.Api.isSimulationError(simRes)) {
+      simulationError = simRes.error;
+      simulationDiagnosis = decodeSorobanError(simRes.error);
+    }
+  }
+
   const unsignedXdr = tx.toXDR();
 
   return {
@@ -143,7 +268,19 @@ export async function buildTransaction(input: BuildTransactionInput) {
     sequence: tx.sequence,
     fee_stroops: tx.fee,
     unsigned_xdr: unsignedXdr,
+    prepared,
+    ...(minResourceFeeStroops
+      ? { min_resource_fee_stroops: minResourceFeeStroops }
+      : {}),
+    ...(restoreNeeded
+      ? { restore_needed: true, restore_preamble: restorePreamble }
+      : {}),
+    ...(simulationError
+      ? { simulation_error: simulationError, diagnosis: simulationDiagnosis }
+      : {}),
     inspection: new XdrInspector(tx).inspect(),
-    note: 'Unsigned XDR ready for simulation (simulate_transaction) or external wallet signing.',
+    note: prepared
+      ? 'Prepared & assembled unsigned XDR ready for external wallet signing or submit_transaction.'
+      : 'Unsigned XDR ready for simulation (simulate_transaction) or external wallet signing.',
   };
 }

@@ -10,7 +10,10 @@ import {
 import {
   decodeDiagnosticEvents,
   decodeScVal,
+  decodeSorobanError,
   decodeTransactionEnvelope,
+  decodeTransactionMeta,
+  decodeTransactionResult,
 } from '../services/xdr-decoder.js';
 import { NetworkOverrideSchema, TxHashSchema } from './schemas.js';
 
@@ -29,7 +32,6 @@ export async function getTransaction(input: GetTransactionInput) {
     const res = await server.getTransaction(input.tx_hash);
 
     if (res.status !== rpc.Api.GetTransactionStatus.NOT_FOUND) {
-      const anyRes = res as unknown as Record<string, unknown>;
       const envelopeXdr =
         typeof res.envelopeXdr === 'string'
           ? res.envelopeXdr
@@ -39,14 +41,35 @@ export async function getTransaction(input: GetTransactionInput) {
         ? decodeTransactionEnvelope(envelopeXdr, network)
         : undefined;
 
+      const decodedResult = res.resultXdr
+        ? decodeTransactionResult(res.resultXdr)
+        : undefined;
+
+      const decodedMeta = res.resultMetaXdr
+        ? decodeTransactionMeta(res.resultMetaXdr)
+        : undefined;
+
       const returnValue =
         res.status === rpc.Api.GetTransactionStatus.SUCCESS && res.returnValue
           ? decodeScVal(res.returnValue)
-          : undefined;
+          : decodedMeta?.return_value;
 
-      const rawEvents = Array.isArray(anyRes.diagnosticEventsXdr)
-        ? (anyRes.diagnosticEventsXdr as Array<string>)
-        : [];
+      const rpcDiagEvents =
+        res.diagnosticEventsXdr && res.diagnosticEventsXdr.length > 0
+          ? decodeDiagnosticEvents(res.diagnosticEventsXdr)
+          : [];
+      const diagnosticEvents =
+        rpcDiagEvents.length > 0
+          ? rpcDiagEvents
+          : decodedMeta?.diagnostic_events ?? [];
+
+      let diagnosis;
+      if (res.status === rpc.Api.GetTransactionStatus.FAILED) {
+        const serializedEvents = JSON.stringify(diagnosticEvents);
+        if (/Error\(\s*[A-Za-z0-9_]+\s*,/.test(serializedEvents)) {
+          diagnosis = decodeSorobanError(serializedEvents);
+        }
+      }
 
       return {
         tx_hash: input.tx_hash,
@@ -55,10 +78,12 @@ export async function getTransaction(input: GetTransactionInput) {
         status: res.status,
         ledger: res.ledger,
         created_at: res.createdAt,
+        ...(decodedResult ? { result: decodedResult } : {}),
         ...(returnValue !== undefined ? { return_value: returnValue } : {}),
-        ...(rawEvents.length > 0
-          ? { diagnostic_events: decodeDiagnosticEvents(rawEvents) }
+        ...(diagnosticEvents.length > 0
+          ? { diagnostic_events: diagnosticEvents }
           : {}),
+        ...(diagnosis ? { diagnosis } : {}),
         ...(decodedEnvelope ? { envelope: decodedEnvelope } : {}),
       };
     }
@@ -66,6 +91,9 @@ export async function getTransaction(input: GetTransactionInput) {
     // Fallback to Horizon for older/classic transactions outside Soroban RPC retention
     const horizon = getHorizonServer(network);
     const tx = await horizon.transactions().transaction(input.tx_hash).call();
+    const decodedResult = tx.result_xdr
+      ? decodeTransactionResult(tx.result_xdr)
+      : undefined;
 
     return {
       tx_hash: input.tx_hash,
@@ -76,6 +104,7 @@ export async function getTransaction(input: GetTransactionInput) {
       created_at: tx.created_at,
       fee_charged: tx.fee_charged,
       operation_count: tx.operation_count,
+      ...(decodedResult ? { result: decodedResult } : {}),
       envelope: decodeTransactionEnvelope(tx.envelope_xdr, network),
     };
   } catch (err: unknown) {
