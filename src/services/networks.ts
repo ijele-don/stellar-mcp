@@ -16,7 +16,7 @@ const NETWORK_PRESETS: Record<
 > = {
   mainnet: {
     horizonUrl: 'https://horizon.stellar.org',
-    sorobanRpcUrl: 'https://soroban-rpc.stellar.org',
+    sorobanRpcUrl: 'https://mainnet.sorobanrpc.com',
     networkPassphrase: Networks.PUBLIC,
   },
   testnet: {
@@ -54,16 +54,24 @@ export function resolveNetworkConfig(network?: NetworkName): ResolvedNetwork {
   }
 
   const preset = NETWORK_PRESETS[net];
+  const horizonUrl =
+    net === 'mainnet' && config.mainnetHorizonUrl
+      ? config.mainnetHorizonUrl
+      : net === config.stellarNetwork && config.horizonUrl
+        ? config.horizonUrl
+        : preset.horizonUrl;
+
+  const sorobanRpcUrl =
+    net === 'mainnet' && config.mainnetSorobanRpcUrl
+      ? config.mainnetSorobanRpcUrl
+      : net === config.stellarNetwork && config.sorobanRpcUrl
+        ? config.sorobanRpcUrl
+        : preset.sorobanRpcUrl;
+
   return {
     network: net,
-    horizonUrl:
-      net === config.stellarNetwork && config.horizonUrl
-        ? config.horizonUrl
-        : preset.horizonUrl,
-    sorobanRpcUrl:
-      net === config.stellarNetwork && config.sorobanRpcUrl
-        ? config.sorobanRpcUrl
-        : preset.sorobanRpcUrl,
+    horizonUrl,
+    sorobanRpcUrl,
     networkPassphrase:
       net === config.stellarNetwork && config.networkPassphrase
         ? config.networkPassphrase
@@ -111,11 +119,19 @@ export function assertWriteAllowed(
   network?: NetworkName,
   allowMainnetWrites: boolean = config.allowMainnetWrites
 ): void {
-  const net = network ?? config.stellarNetwork;
-  if (net === 'mainnet' && !allowMainnetWrites) {
+  const resolved = resolveNetworkConfig(network);
+  const isMainnet =
+    resolved.network === 'mainnet' ||
+    resolved.networkPassphrase === Networks.PUBLIC;
+
+  if (isMainnet && !allowMainnetWrites) {
     throw new SafetyPolicyError(
       'Mainnet write operations are blocked by default. Mainnet is read-only and simulate-only unless ALLOW_MAINNET_WRITES=true is explicitly set.',
-      { network: net, allowMainnetWrites }
+      {
+        network: resolved.network,
+        networkPassphrase: resolved.networkPassphrase,
+        allowMainnetWrites,
+      }
     );
   }
 }
