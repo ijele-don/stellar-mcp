@@ -38,8 +38,11 @@ export async function getNetworkStatus(input: GetNetworkStatusInput) {
         ? {
             rpc_version: {
               version: versionInfo.version,
-              protocol_version: versionInfo.protocol_version,
-              captive_core_version: versionInfo.captive_core_version,
+              protocol_version:
+                versionInfo.protocolVersion ?? versionInfo.protocol_version,
+              captive_core_version:
+                versionInfo.captiveCoreVersion ??
+                versionInfo.captive_core_version,
             },
           }
         : {}),

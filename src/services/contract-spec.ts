@@ -1,4 +1,4 @@
-import { Address, cereal, xdr } from '@stellar/stellar-sdk';
+import { Address, xdr } from '@stellar/stellar-sdk';
 
 import { config, type NetworkName } from '../config.js';
 import { NotFoundError, XdrDecodeError } from '../errors.js';
@@ -78,7 +78,7 @@ export function _resetContractSpecCache(): void {
 }
 
 export function formatScSpecType(t: xdr.ScSpecTypeDef): string {
-  const kind = t.switch().name;
+  const kind = t.type;
   switch (kind) {
     case 'scSpecTypeVal':
       return 'val';
@@ -116,26 +116,28 @@ export function formatScSpecType(t: xdr.ScSpecTypeDef): string {
       return 'symbol';
     case 'scSpecTypeAddress':
       return 'address';
+    case 'scSpecTypeMuxedAddress':
+      return 'muxed_address';
     case 'scSpecTypeOption':
-      return `Option<${formatScSpecType(t.option().valueType())}>`;
+      return `Option<${formatScSpecType(t.option.valueType)}>`;
     case 'scSpecTypeResult': {
-      const res = t.result();
-      return `Result<${formatScSpecType(res.okType())}, ${formatScSpecType(res.errorType())}>`;
+      const res = t.result;
+      return `Result<${formatScSpecType(res.okType)}, ${formatScSpecType(res.errorType)}>`;
     }
     case 'scSpecTypeVec':
-      return `Vec<${formatScSpecType(t.vec().elementType())}>`;
+      return `Vec<${formatScSpecType(t.vec.elementType)}>`;
     case 'scSpecTypeMap': {
-      const m = t.map();
-      return `Map<${formatScSpecType(m.keyType())}, ${formatScSpecType(m.valueType())}>`;
+      const m = t.map;
+      return `Map<${formatScSpecType(m.keyType)}, ${formatScSpecType(m.valueType)}>`;
     }
     case 'scSpecTypeTuple': {
-      const elems = t.tuple().valueTypes().map(formatScSpecType);
+      const elems = t.tuple.valueTypes.map(formatScSpecType);
       return `(${elems.join(', ')})`;
     }
     case 'scSpecTypeBytesN':
-      return `BytesN<${t.bytesN().n()}>`;
+      return `BytesN<${t.bytesN.n}>`;
     case 'scSpecTypeUdt':
-      return t.udt().name().toString('utf8');
+      return t.udt.name.toString();
     default:
       return kind;
   }
@@ -160,87 +162,82 @@ export function parseContractSpecFromWasm(
   const error_codes: SpecErrorCode[] = [];
 
   for (const section of sections) {
-    const buf = Buffer.from(section);
-    const reader = new cereal.XdrReader(buf);
+    const entries = xdr.decodeStream(xdr.ScSpecEntry, new Uint8Array(section));
 
-    while (!reader.eof) {
-      const entry = xdr.ScSpecEntry.read(reader as unknown as Buffer);
-      const kind = entry.switch().name;
-
-      if (kind === 'scSpecEntryFunctionV0') {
-        const fn = entry.functionV0();
-        const doc = fn.doc().toString('utf8');
+    for (const entry of entries) {
+      if (entry.type === 'scSpecEntryFunctionV0') {
+        const fn = entry.functionV0;
+        const doc = fn.doc.toString();
         functions.push({
-          name: fn.name().toString('utf8'),
+          name: fn.name.toString(),
           ...(doc ? { doc } : {}),
-          inputs: fn.inputs().map((inp) => ({
-            name: inp.name().toString('utf8'),
-            type: formatScSpecType(inp.type()),
+          inputs: fn.inputs.map((inp) => ({
+            name: inp.name.toString(),
+            type: formatScSpecType(inp.type),
           })),
-          outputs: fn.outputs().map(formatScSpecType),
+          outputs: fn.outputs.map(formatScSpecType),
         });
-      } else if (kind === 'scSpecEntryUdtStructV0') {
-        const st = entry.udtStructV0();
-        const doc = st.doc().toString('utf8');
+      } else if (entry.type === 'scSpecEntryUdtStructV0') {
+        const st = entry.udtStructV0;
+        const doc = st.doc.toString();
         structs.push({
-          name: st.name().toString('utf8'),
+          name: st.name.toString(),
           ...(doc ? { doc } : {}),
-          fields: st.fields().map((f) => {
-            const fDoc = f.doc().toString('utf8');
+          fields: st.fields.map((f) => {
+            const fDoc = f.doc.toString();
             return {
-              name: f.name().toString('utf8'),
-              type: formatScSpecType(f.type()),
+              name: f.name.toString(),
+              type: formatScSpecType(f.type),
               ...(fDoc ? { doc: fDoc } : {}),
             };
           }),
         });
-      } else if (kind === 'scSpecEntryUdtUnionV0') {
-        const un = entry.udtUnionV0();
-        const doc = un.doc().toString('utf8');
+      } else if (entry.type === 'scSpecEntryUdtUnionV0') {
+        const un = entry.udtUnionV0;
+        const doc = un.doc.toString();
         unions.push({
-          name: un.name().toString('utf8'),
+          name: un.name.toString(),
           ...(doc ? { doc } : {}),
-          cases: un.cases().map((c) => {
-            const cSwitch = c.switch().name;
-            if (cSwitch === 'scSpecUdtUnionCaseVoidV0') {
-              const vc = c.voidCase();
-              const cDoc = vc.doc().toString('utf8');
+          cases: un.cases.map((c) => {
+            if (c.type === 'scSpecUdtUnionCaseVoidV0') {
+              const vc = c.voidCase;
+              const cDoc = vc.doc.toString();
               return {
-                name: vc.name().toString('utf8'),
+                name: vc.name.toString(),
                 ...(cDoc ? { doc: cDoc } : {}),
               };
             }
-            const tc = c.tupleCase();
-            const cDoc = tc.doc().toString('utf8');
+            const tc = c.tupleCase;
+            const cDoc = tc.doc.toString();
             return {
-              name: tc.name().toString('utf8'),
-              types: tc.type().map(formatScSpecType),
+              name: tc.name.toString(),
+              types: tc.type.map(formatScSpecType),
               ...(cDoc ? { doc: cDoc } : {}),
             };
           }),
         });
-      } else if (kind === 'scSpecEntryUdtEnumV0') {
-        const en = entry.udtEnumV0();
-        const doc = en.doc().toString('utf8');
+      } else if (entry.type === 'scSpecEntryUdtEnumV0') {
+        const en = entry.udtEnumV0;
+        const doc = en.doc.toString();
         enums.push({
-          name: en.name().toString('utf8'),
+          name: en.name.toString(),
           ...(doc ? { doc } : {}),
-          cases: en.cases().map((c) => {
-            const cDoc = c.doc().toString('utf8');
+          cases: en.cases.map((c) => {
+            const cDoc = c.doc.toString();
             return {
-              name: c.name().toString('utf8'),
-              value: c.value(),
+              name: c.name.toString(),
+              value: c.value,
               ...(cDoc ? { doc: cDoc } : {}),
             };
           }),
         });
-      } else if (kind === 'scSpecEntryUdtErrorEnumV0') {
-        const errEnum = entry.udtErrorEnumV0();
-        for (const c of errEnum.cases()) {
-          const cDoc = c.doc().toString('utf8');
+      } else if (entry.type === 'scSpecEntryUdtErrorEnumV0') {
+        const errEnum = entry.udtErrorEnumV0;
+        for (const c of errEnum.cases) {
+          const cDoc = c.doc.toString();
           error_codes.push({
-            name: c.name().toString('utf8'),
-            value: c.value(),
+            name: c.name.toString(),
+            value: c.value,
             ...(cDoc ? { doc: cDoc } : {}),
           });
         }
@@ -294,7 +291,7 @@ export async function fetchContractSpecFromNetwork(
     new xdr.LedgerKeyContractData({
       contract: new Address(contractId).toScAddress(),
       key: xdr.ScVal.scvLedgerKeyContractInstance(),
-      durability: xdr.ContractDataDurability.persistent(),
+      durability: xdr.ContractDataDurability.persistent,
     })
   );
 
@@ -306,10 +303,17 @@ export async function fetchContractSpecFromNetwork(
     );
   }
 
-  const instanceData = instanceRes.entries[0].val.contractData();
-  const executable = instanceData.val().instance().executable();
+  const entryVal = instanceRes.entries[0].val;
+  if (entryVal.type !== 'contractData') {
+    throw new XdrDecodeError(`Unexpected ledger entry type: ${entryVal.type}`);
+  }
+  const instanceVal = entryVal.contractData.val;
+  if (instanceVal.type !== 'scvContractInstance') {
+    throw new XdrDecodeError(`Unexpected instance ScVal type: ${instanceVal.type}`);
+  }
+  const executable = instanceVal.instance.executable;
 
-  if (executable.switch().name === 'contractExecutableStellarAsset') {
+  if (executable.type === 'contractExecutableStellarAsset') {
     const sacSpec = getStellarAssetContractSpec(contractId, net);
     specCache.set(cacheKey, {
       expiresAt: Date.now() + SPEC_CACHE_TTL_MS,
@@ -318,25 +322,35 @@ export async function fetchContractSpecFromNetwork(
     return sacSpec;
   }
 
-  const wasmHash = executable.wasmHash();
+  if (executable.type !== 'contractExecutableWasm') {
+    throw new XdrDecodeError(
+      `Unsupported contract executable type: ${executable.type}`
+    );
+  }
+
+  const wasmHash = executable.wasmHash;
   const codeKey = xdr.LedgerKey.contractCode(
     new xdr.LedgerKeyContractCode({ hash: wasmHash })
   );
   const codeRes = await server.getLedgerEntries(codeKey);
   if (!codeRes.entries || codeRes.entries.length === 0) {
     throw new NotFoundError(
-      `Contract WASM code not found on ${net} for hash ${Buffer.from(wasmHash).toString('hex')}`,
+      `Contract WASM code not found on ${net} for hash ${Buffer.from(wasmHash.value).toString('hex')}`,
       { contract_id: contractId, network: net }
     );
   }
 
-  const wasmBytes = codeRes.entries[0].val.contractCode().code();
+  const codeVal = codeRes.entries[0].val;
+  if (codeVal.type !== 'contractCode') {
+    throw new XdrDecodeError(`Unexpected contract code entry type: ${codeVal.type}`);
+  }
+  const wasmBytes = codeVal.contractCode.code;
   const parsed = parseContractSpecFromWasm(wasmBytes);
 
   const result: ContractSpecResult = {
     contract_id: contractId,
     network: net,
-    wasm_hash: Buffer.from(wasmHash).toString('hex'),
+    wasm_hash: Buffer.from(wasmHash.value).toString('hex'),
     ...parsed,
   };
 

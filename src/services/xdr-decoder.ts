@@ -22,7 +22,7 @@ export function decodeScVal(input: xdr.ScVal | string): unknown {
     return toJsonSafe(scValToNative(scVal));
   } catch {
     return {
-      scval_type: scVal.switch().name,
+      scval_type: scVal.type,
       raw_xdr: scVal.toXDR('base64'),
     };
   }
@@ -55,31 +55,35 @@ export function decodeLedgerKey(input: xdr.LedgerKey | string): DecodedLedgerKey
     );
   }
 
-  const kind = lk.switch().name;
+  const kind = lk.type;
   const result: DecodedLedgerKey = { type: kind, raw_xdr: rawXdr };
 
-  switch (kind) {
+  switch (lk.type) {
     case 'contractData': {
-      const cd = lk.contractData();
-      result.contract_id = formatScAddress(cd.contract());
-      result.durability = cd.durability().name;
-      result.key = decodeScVal(cd.key());
+      const cd = lk.contractData;
+      result.contract_id = formatScAddress(cd.contract);
+      result.durability = cd.durability.name;
+      result.key = decodeScVal(cd.key);
       break;
     }
     case 'contractCode': {
-      result.wasm_hash = Buffer.from(lk.contractCode().hash()).toString('hex');
+      result.wasm_hash = Buffer.from(lk.contractCode.hash.value).toString('hex');
       break;
     }
     case 'account': {
-      result.account_id = StrKey.encodeEd25519PublicKey(
-        lk.account().accountId().ed25519()
-      );
+      if (lk.account.accountId.type === 'publicKeyTypeEd25519') {
+        result.account_id = StrKey.encodeEd25519PublicKey(
+          lk.account.accountId.ed25519.value
+        );
+      }
       break;
     }
     case 'trustline': {
-      result.account_id = StrKey.encodeEd25519PublicKey(
-        lk.trustLine().accountId().ed25519()
-      );
+      if (lk.trustLine.accountId.type === 'publicKeyTypeEd25519') {
+        result.account_id = StrKey.encodeEd25519PublicKey(
+          lk.trustLine.accountId.ed25519.value
+        );
+      }
       break;
     }
     default:
@@ -92,30 +96,28 @@ export function decodeLedgerKey(input: xdr.LedgerKey | string): DecodedLedgerKey
 export function decodeLedgerEntryData(xdrBase64: string): unknown {
   try {
     const entry = xdr.LedgerEntryData.fromXDR(xdrBase64, 'base64');
-    const kind = entry.switch().name;
-
-    if (kind === 'contractData') {
-      const cd = entry.contractData();
+    if (entry.type === 'contractData') {
+      const cd = entry.contractData;
       return {
-        type: kind,
-        contract_id: formatScAddress(cd.contract()),
-        durability: cd.durability().name,
-        key: decodeScVal(cd.key()),
-        val: decodeScVal(cd.val()),
+        type: entry.type,
+        contract_id: formatScAddress(cd.contract),
+        durability: cd.durability.name,
+        key: decodeScVal(cd.key),
+        val: decodeScVal(cd.val),
       };
     }
 
-    if (kind === 'contractCode') {
-      const cc = entry.contractCode();
+    if (entry.type === 'contractCode') {
+      const cc = entry.contractCode;
       return {
-        type: kind,
-        wasm_hash: Buffer.from(cc.hash()).toString('hex'),
-        code_bytes: cc.code().length,
+        type: entry.type,
+        wasm_hash: Buffer.from(cc.hash.value).toString('hex'),
+        code_bytes: cc.code.length,
       };
     }
 
     return {
-      type: kind,
+      type: entry.type,
       raw_xdr: xdrBase64,
     };
   } catch (err) {
@@ -140,18 +142,18 @@ export function decodeDiagnosticEvents(
     try {
       const diag =
         typeof ev === 'string' ? xdr.DiagnosticEvent.fromXDR(ev, 'base64') : ev;
-      const event = diag.event();
-      const body = event.body().v0();
-      const contractIdBytes = event.contractId();
+      const event = diag.event;
+      const body = event.body.v0;
+      const contractIdBytes = event.contractId;
 
       return {
-        type: event.type().name,
+        type: event.type.name,
         ...(contractIdBytes
-          ? { contract_id: StrKey.encodeContract(Buffer.from(contractIdBytes)) }
+          ? { contract_id: StrKey.encodeContract(Buffer.from(contractIdBytes.value)) }
           : {}),
-        topics: body.topics().map((t) => decodeScVal(t)),
-        data: decodeScVal(body.data()),
-        in_successful_contract_call: diag.inSuccessfulContractCall(),
+        topics: body.topics.map((t) => decodeScVal(t)),
+        data: decodeScVal(body.data),
+        in_successful_contract_call: diag.inSuccessfulContractCall,
       };
     } catch {
       return {
@@ -329,6 +331,6 @@ function formatScAddress(addr: xdr.ScAddress): string {
   try {
     return Address.fromScAddress(addr).toString();
   } catch {
-    return addr.switch().name;
+    return addr.type;
   }
 }

@@ -59,7 +59,7 @@ export async function analyzeContractStorage(
     new xdr.LedgerKeyContractData({
       contract: new Address(input.contract_id).toScAddress(),
       key: xdr.ScVal.scvLedgerKeyContractInstance(),
-      durability: xdr.ContractDataDurability.persistent(),
+      durability: xdr.ContractDataDurability.persistent,
     })
   );
 
@@ -101,16 +101,16 @@ export async function analyzeContractStorage(
     const lastModified = item.lastModifiedLedgerSeq ?? null;
 
     let storageType: StorageEntryMetrics['storage_type'] = 'unknown';
-    let keySummary: unknown = item.key.switch().name;
+    let keySummary: unknown = item.key.type;
 
-    if (item.key.switch().name === 'contractData') {
-      const cd = item.key.contractData();
-      keySummary = decodeScVal(cd.key());
-      if (cd.key().switch().name === 'scvLedgerKeyContractInstance') {
+    if (item.key.type === 'contractData') {
+      const cd = item.key.contractData;
+      keySummary = decodeScVal(cd.key);
+      if (cd.key.type === 'scvLedgerKeyContractInstance') {
         storageType = 'instance';
       } else {
         storageType =
-          cd.durability().name === 'temporary' ? 'temporary' : 'persistent';
+          cd.durability.name === 'temporary' ? 'temporary' : 'persistent';
       }
     }
 

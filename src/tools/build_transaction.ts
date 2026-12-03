@@ -121,7 +121,7 @@ export async function buildTransaction(input: BuildTransactionInput) {
       const contract = new Contract(op.contract_id);
       const scArgs = op.args.map((a) =>
         a.type
-          ? nativeToScVal(a.value, { type: a.type })
+          ? nativeToScVal(a.value, { type: a.type as never })
           : nativeToScVal(a.value)
       );
       builder.addOperation(contract.call(op.method, ...scArgs));

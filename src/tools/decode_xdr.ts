@@ -59,18 +59,18 @@ export async function decodeXdr(input: DecodeXdrInput) {
     case 'SorobanTransactionData': {
       try {
         const data = xdr.SorobanTransactionData.fromXDR(input.xdr, 'base64');
-        const resources = data.resources();
-        const footprint = resources.footprint();
+        const resources = data.resources;
+        const footprint = resources.footprint;
         return {
           type: input.type,
           decoded: toJsonSafe({
-            resource_fee: data.resourceFee().toString(),
-            instructions: resources.instructions(),
-            read_bytes: resources.readBytes(),
-            write_bytes: resources.writeBytes(),
+            resource_fee: data.resourceFee.toString(),
+            instructions: resources.instructions,
+            read_bytes: resources.diskReadBytes,
+            write_bytes: resources.writeBytes,
             footprint: {
-              read_only: footprint.readOnly().map((k) => decodeLedgerKey(k)),
-              read_write: footprint.readWrite().map((k) => decodeLedgerKey(k)),
+              read_only: footprint.readOnly.map((k) => decodeLedgerKey(k)),
+              read_write: footprint.readWrite.map((k) => decodeLedgerKey(k)),
             },
           }),
         };

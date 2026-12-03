@@ -1,4 +1,4 @@
-import { SorobanRpc } from '@stellar/stellar-sdk';
+import { rpc } from '@stellar/stellar-sdk';
 import { z } from 'zod';
 
 import { NetworkError, NotFoundError } from '../errors.js';
@@ -23,12 +23,12 @@ export type GetTransactionInput = z.infer<typeof GetTransactionInputSchema>;
 
 export async function getTransaction(input: GetTransactionInput) {
   const { network } = resolveNetworkConfig(input.network);
-  const rpc = getSorobanServer(network);
+  const server = getSorobanServer(network);
 
   try {
-    const res = await rpc.getTransaction(input.tx_hash);
+    const res = await server.getTransaction(input.tx_hash);
 
-    if (res.status !== SorobanRpc.Api.GetTransactionStatus.NOT_FOUND) {
+    if (res.status !== rpc.Api.GetTransactionStatus.NOT_FOUND) {
       const anyRes = res as unknown as Record<string, unknown>;
       const envelopeXdr =
         typeof res.envelopeXdr === 'string'
@@ -40,7 +40,7 @@ export async function getTransaction(input: GetTransactionInput) {
         : undefined;
 
       const returnValue =
-        res.status === SorobanRpc.Api.GetTransactionStatus.SUCCESS && res.returnValue
+        res.status === rpc.Api.GetTransactionStatus.SUCCESS && res.returnValue
           ? decodeScVal(res.returnValue)
           : undefined;
 

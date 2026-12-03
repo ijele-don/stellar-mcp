@@ -1,7 +1,7 @@
 import {
   Keypair,
-  SorobanRpc,
   TransactionBuilder,
+  rpc,
 } from '@stellar/stellar-sdk';
 import { z } from 'zod';
 
@@ -64,10 +64,10 @@ export async function submitTransaction(input: SubmitTransactionInput) {
     tx.sign(kp);
   }
 
-  const rpc = getSorobanServer(network);
+  const server = getSorobanServer(network);
 
   try {
-    const sendRes = await rpc.sendTransaction(tx);
+    const sendRes = await server.sendTransaction(tx);
 
     if (sendRes.status === 'ERROR') {
       return {
@@ -88,8 +88,8 @@ export async function submitTransaction(input: SubmitTransactionInput) {
 
     const deadline = Date.now() + input.wait_timeout_ms;
     while (Date.now() < deadline) {
-      const txRes = await rpc.getTransaction(sendRes.hash);
-      if (txRes.status !== SorobanRpc.Api.GetTransactionStatus.NOT_FOUND) {
+      const txRes = await server.getTransaction(sendRes.hash);
+      if (txRes.status !== rpc.Api.GetTransactionStatus.NOT_FOUND) {
         return {
           network,
           hash: sendRes.hash,

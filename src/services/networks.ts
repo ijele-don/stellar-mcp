@@ -1,4 +1,4 @@
-import { Horizon, Networks, SorobanRpc } from '@stellar/stellar-sdk';
+import { Horizon, Networks, rpc } from '@stellar/stellar-sdk';
 
 import { config, type NetworkName } from '../config.js';
 import { SafetyPolicyError, ValidationError } from '../errors.js';
@@ -72,7 +72,7 @@ export function resolveNetworkConfig(network?: NetworkName): ResolvedNetwork {
 }
 
 const horizonCache = new Map<string, Horizon.Server>();
-const sorobanCache = new Map<string, SorobanRpc.Server>();
+const sorobanCache = new Map<string, rpc.Server>();
 
 export function getHorizonServer(network?: NetworkName): Horizon.Server {
   const resolved = resolveNetworkConfig(network);
@@ -86,11 +86,11 @@ export function getHorizonServer(network?: NetworkName): Horizon.Server {
   return server;
 }
 
-export function getSorobanServer(network?: NetworkName): SorobanRpc.Server {
+export function getSorobanServer(network?: NetworkName): rpc.Server {
   const resolved = resolveNetworkConfig(network);
   let server = sorobanCache.get(resolved.sorobanRpcUrl);
   if (!server) {
-    server = new SorobanRpc.Server(resolved.sorobanRpcUrl, {
+    server = new rpc.Server(resolved.sorobanRpcUrl, {
       allowHttp: resolved.sorobanRpcUrl.startsWith('http://'),
     });
     sorobanCache.set(resolved.sorobanRpcUrl, server);

@@ -1,4 +1,4 @@
-import { SorobanRpc, TransactionBuilder } from '@stellar/stellar-sdk';
+import { TransactionBuilder, rpc } from '@stellar/stellar-sdk';
 import { z } from 'zod';
 
 import { NetworkError, XdrDecodeError } from '../errors.js';
@@ -35,7 +35,7 @@ export async function simulateTransaction(input: SimulateTransactionInput) {
     );
   }
 
-  let simRes: SorobanRpc.Api.SimulateTransactionResponse;
+  let simRes: rpc.Api.SimulateTransactionResponse;
   try {
     simRes = await server.simulateTransaction(tx);
   } catch (err) {
@@ -45,8 +45,8 @@ export async function simulateTransaction(input: SimulateTransactionInput) {
     );
   }
 
-  if (SorobanRpc.Api.isSimulationRestore(simRes)) {
-    const restoreRes = simRes as SorobanRpc.Api.SimulateTransactionRestoreResponse;
+  if (rpc.Api.isSimulationRestore(simRes)) {
+    const restoreRes = simRes as rpc.Api.SimulateTransactionRestoreResponse;
     return {
       status: 'restore_needed' as const,
       network,
@@ -62,8 +62,8 @@ export async function simulateTransaction(input: SimulateTransactionInput) {
     };
   }
 
-  if (SorobanRpc.Api.isSimulationError(simRes)) {
-    const errRes = simRes as SorobanRpc.Api.SimulateTransactionErrorResponse;
+  if (rpc.Api.isSimulationError(simRes)) {
+    const errRes = simRes as rpc.Api.SimulateTransactionErrorResponse;
     let diagnosis = decodeSorobanError(errRes.error);
 
     if (diagnosis.contract_error_code !== undefined && input.contract_id) {
@@ -95,8 +95,9 @@ export async function simulateTransaction(input: SimulateTransactionInput) {
     };
   }
 
-  const okRes = simRes as SorobanRpc.Api.SimulateTransactionSuccessResponse;
-  const footprint = okRes.transactionData.build().resources().footprint();
+  const okRes = simRes as rpc.Api.SimulateTransactionSuccessResponse;
+  const resources = okRes.transactionData.build().resources;
+  const footprint = resources.footprint;
   const minFeeStroops = Number(okRes.minResourceFee || '0');
 
   return {
@@ -106,15 +107,16 @@ export async function simulateTransaction(input: SimulateTransactionInput) {
     min_resource_fee_stroops: okRes.minResourceFee,
     min_resource_fee_xlm: (minFeeStroops / 10_000_000).toFixed(7),
     cost: {
-      cpu_instructions: okRes.cost.cpuInsns,
-      memory_bytes: okRes.cost.memBytes,
+      cpu_instructions: String(resources.instructions),
+      read_bytes: resources.diskReadBytes,
+      write_bytes: resources.writeBytes,
     },
     ...(okRes.result?.retval
       ? { return_value: decodeScVal(okRes.result.retval) }
       : {}),
     footprint: {
-      read_only: footprint.readOnly().map((k) => decodeLedgerKey(k)),
-      read_write: footprint.readWrite().map((k) => decodeLedgerKey(k)),
+      read_only: footprint.readOnly.map((k) => decodeLedgerKey(k)),
+      read_write: footprint.readWrite.map((k) => decodeLedgerKey(k)),
     },
     events: okRes.events ? decodeDiagnosticEvents(okRes.events) : [],
   };

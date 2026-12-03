@@ -2,9 +2,10 @@ import {
   Asset,
   BASE_FEE,
   FeeBumpTransaction,
-  Operation,
   Transaction,
 } from '@stellar/stellar-sdk';
+
+type InspectedOperation = Transaction['operations'][number];
 
 export enum RiskLevel {
   LOW = 'LOW',
@@ -74,7 +75,7 @@ export class XdrInspector {
     }
   }
 
-  private inspectOperation(op: Operation): void {
+  private inspectOperation(op: InspectedOperation): void {
     switch (op.type) {
       case 'accountMerge':
         this.findings.push({
@@ -116,11 +117,17 @@ export class XdrInspector {
         });
         break;
 
-      case 'revokeSponsorship':
+      case 'revokeAccountSponsorship':
+      case 'revokeTrustlineSponsorship':
+      case 'revokeOfferSponsorship':
+      case 'revokeDataSponsorship':
+      case 'revokeClaimableBalanceSponsorship':
+      case 'revokeLiquidityPoolSponsorship':
+      case 'revokeSignerSponsorship':
         this.findings.push({
           level: RiskLevel.MEDIUM,
           type: 'REVOKE_SPONSORSHIP',
-          message: 'Revokes ledger entry sponsorship, altering reserve responsibility.',
+          message: `Revokes ledger entry sponsorship (${op.type}), altering reserve responsibility.`,
         });
         break;
 
@@ -164,7 +171,10 @@ export class XdrInspector {
     return RiskLevel.LOW;
   }
 
-  private generateSummary(operations: Operation[], riskLevel: RiskLevel): string {
+  private generateSummary(
+    operations: InspectedOperation[],
+    riskLevel: RiskLevel
+  ): string {
     const types = Array.from(new Set(operations.map((o) => o.type))).join(', ');
     return `Transaction has ${operations.length} operation(s) [${types || 'none'}]; overall risk: ${riskLevel}.`;
   }
