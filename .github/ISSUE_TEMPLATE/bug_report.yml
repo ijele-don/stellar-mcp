@@ -1,0 +1,49 @@
+name: Bug Report
+description: Report a bug or unexpected behavior in stellar-mcp
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: textarea
+    id: description
+    attributes:
+      label: Description
+      description: A clear and concise description of what the bug is.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Steps to Reproduce
+      description: Steps to reproduce the behavior (tool name, inputs, XDR, or contract ID if applicable).
+      placeholder: |
+        1. Call tool '...'
+        2. With arguments '...'
+        3. See error '...'
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected vs. Actual Behavior
+      description: What did you expect to happen, and what happened instead?
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment
+      description: Please share your runtime and Stellar network details.
+      placeholder: |
+        - Node.js version:
+        - OS:
+        - MCP client (Claude Code / Cursor / Windsurf / Claude Desktop):
+        - Transport (stdio / http):
+        - Stellar network (testnet / mainnet / futurenet / local / custom):
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs / Error Output
+      description: Paste any relevant stderr logs or error output. IMPORTANT — redact any STELLAR_SECRET_KEY or private keys before posting!
+      render: text
