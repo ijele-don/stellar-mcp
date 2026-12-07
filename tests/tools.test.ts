@@ -16,7 +16,10 @@ import { config } from '../src/config.js';
 import { NotFoundError, SafetyPolicyError } from '../src/errors.js';
 import { _resetContractSpecCache } from '../src/services/contract-spec.js';
 import { analyzeContractStorage } from '../src/tools/analyze_contract_storage.js';
-import { buildTransaction } from '../src/tools/build_transaction.js';
+import {
+  BuildTransactionInputSchema,
+  buildTransaction,
+} from '../src/tools/build_transaction.js';
 import { decodeXdr } from '../src/tools/decode_xdr.js';
 import { diagnoseSorobanError } from '../src/tools/diagnose_soroban_error.js';
 import { fetchContractSpec } from '../src/tools/fetch_contract_spec.js';
@@ -32,6 +35,7 @@ const mockSorobanServer = {
   getHealth: vi.fn(),
   getLatestLedger: vi.fn(),
   getVersionInfo: vi.fn(),
+  getAccount: vi.fn(),
   getTransaction: vi.fn(),
   getEvents: vi.fn(),
   getLedgerEntries: vi.fn(),
@@ -624,5 +628,104 @@ describe('MCP tool handlers', () => {
     });
     expect(okOut.status).toBe('SUCCESS');
     expect(okOut.ledger).toBe(999);
+  });
+
+  it('submitTransaction handles TRY_AGAIN_LATER, restore_needed, and does not re-submit on polling errors', async () => {
+    const kp = Keypair.random();
+    const tx = makeSampleTx(kp.publicKey());
+
+    // TRY_AGAIN_LATER returns immediately without polling
+    mockSorobanServer.sendTransaction.mockResolvedValueOnce({
+      status: 'TRY_AGAIN_LATER',
+      hash: 'e'.repeat(64),
+    });
+    const retryOut = await submitTransaction({
+      xdr: tx.toXDR(),
+      sign: false,
+      auto_prepare: false,
+      wait_for_result: true,
+      wait_timeout_ms: 5000,
+      network: 'testnet',
+    });
+    expect(retryOut.status).toBe('TRY_AGAIN_LATER');
+    expect(mockSorobanServer.getTransaction).not.toHaveBeenCalled();
+
+    // Polling error does not fall back to Horizon submitTransaction
+    mockSorobanServer.sendTransaction.mockResolvedValueOnce({
+      status: 'PENDING',
+      hash: 'f'.repeat(64),
+    });
+    mockSorobanServer.getTransaction
+      .mockRejectedValueOnce(new Error('transient RPC timeout'))
+      .mockResolvedValueOnce({
+        status: 'SUCCESS',
+        ledger: 1001,
+        createdAt: 1700000002,
+      });
+
+    const pollOut = await submitTransaction({
+      xdr: tx.toXDR(),
+      sign: false,
+      auto_prepare: false,
+      wait_for_result: true,
+      wait_timeout_ms: 5000,
+      network: 'testnet',
+    });
+    expect(pollOut.status).toBe('SUCCESS');
+    expect(mockHorizonServer.submitTransaction).not.toHaveBeenCalled();
+
+    // auto_prepare returns restore_needed with restore_preamble
+    const dataBuilder = new SorobanDataBuilder()
+      .setResources(1000, 100, 50)
+      .setResourceFee(500);
+    mockSorobanServer.simulateTransaction.mockResolvedValueOnce({
+      id: 'sim-restore',
+      latestLedger: 100,
+      minResourceFee: '500',
+      transactionData: dataBuilder,
+      events: [],
+      restorePreamble: {
+        minResourceFee: '900',
+        transactionData: dataBuilder,
+      },
+      _parsed: true,
+    });
+
+    const restoreOut = await submitTransaction({
+      xdr: tx.toXDR(),
+      sign: false,
+      auto_prepare: true,
+      wait_for_result: true,
+      wait_timeout_ms: 5000,
+      network: 'testnet',
+    });
+    expect(restoreOut.status).toBe('restore_needed');
+    expect('restore_preamble' in restoreOut && restoreOut.restore_preamble).toBeDefined();
+    expect(mockSorobanServer.sendTransaction).toHaveBeenCalledTimes(2);
+  });
+
+  it('buildTransaction falls back to Soroban RPC getAccount and rejects >28-byte UTF-8 memos', async () => {
+    const src = Keypair.random().publicKey();
+    const dst = Keypair.random().publicKey();
+
+    mockHorizonServer.loadAccount.mockRejectedValueOnce(new Error('Horizon unavailable'));
+    mockSorobanServer.getAccount.mockResolvedValueOnce(new Account(src, '77'));
+
+    const res = await buildTransaction({
+      source_account: src,
+      operations: [{ type: 'payment', destination: dst, amount: '5', asset_code: 'XLM' }],
+      timeout_seconds: 300,
+      auto_prepare: false,
+      network: 'testnet',
+    });
+    expect(res.sequence).toBe('78');
+
+    expect(() =>
+      BuildTransactionInputSchema.parse({
+        source_account: src,
+        operations: [{ type: 'payment', destination: dst, amount: '5' }],
+        memo: '🚀'.repeat(10),
+      })
+    ).toThrow();
   });
 });

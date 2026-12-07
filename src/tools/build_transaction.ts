@@ -11,6 +11,7 @@ import {
 } from '@stellar/stellar-sdk';
 import { z } from 'zod';
 
+import { config } from '../config.js';
 import { NetworkError, ValidationError, XdrDecodeError } from '../errors.js';
 import { XdrInspector } from '../services/inspector.js';
 import {
@@ -101,7 +102,12 @@ export const BuildTransactionInputSchema = z.object({
     )
     .min(1, 'At least one operation is required')
     .max(20, 'Maximum 20 operations per transaction'),
-  memo: z.string().max(28).optional(),
+  memo: z
+    .string()
+    .refine((v) => Buffer.byteLength(v, 'utf8') <= 28, {
+      message: 'Text memo cannot exceed 28 UTF-8 bytes',
+    })
+    .optional(),
   fee_stroops: z.string().regex(/^\d+$/).optional(),
   timeout_seconds: z.number().int().min(10).max(3600).default(300),
   auto_prepare: z
@@ -130,13 +136,30 @@ export async function buildTransaction(input: BuildTransactionInput) {
   const horizon = getHorizonServer(network);
 
   let account;
-  try {
-    account = await horizon.loadAccount(input.source_account);
-  } catch (err) {
-    throw new NetworkError(
-      `Failed to load source account ${input.source_account} on ${network}: ${(err as Error).message}`,
-      { source_account: input.source_account, network }
-    );
+  if (network === 'custom' && !config.horizonUrl && config.sorobanRpcUrl) {
+    try {
+      account = await getSorobanServer(network).getAccount(input.source_account);
+    } catch (err) {
+      throw new NetworkError(
+        `Failed to load source account ${input.source_account} on ${network}: ${(err as Error).message}`,
+        { source_account: input.source_account, network }
+      );
+    }
+  } else {
+    try {
+      account = await horizon.loadAccount(input.source_account);
+    } catch (horizonErr) {
+      try {
+        account = await getSorobanServer(network).getAccount(
+          input.source_account
+        );
+      } catch (rpcErr) {
+        throw new NetworkError(
+          `Failed to load source account ${input.source_account} on ${network}: ${(horizonErr as Error).message} / ${(rpcErr as Error).message}`,
+          { source_account: input.source_account, network }
+        );
+      }
+    }
   }
 
   const builder = new TransactionBuilder(account, {
