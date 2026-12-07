@@ -143,6 +143,8 @@ Copy `.env.example` to `.env` if running locally, or pass environment variables 
 | `MCP_TRANSPORT` | `stdio` | `stdio` (default) or `http` (Streamable HTTP on `POST /mcp` & `GET /health`) |
 | `MCP_HTTP_HOST` | `127.0.0.1` | Host interface when `MCP_TRANSPORT=http` |
 | `MCP_HTTP_PORT` | `3000` | Port when `MCP_TRANSPORT=http` |
+| `MCP_HTTP_AUTH_TOKEN` | unset | Optional Bearer token required on `POST /mcp` when `MCP_TRANSPORT=http` |
+| `MCP_HTTP_ALLOWED_ORIGINS` | unset | Comma-separated browser `Origin` allowlist for `POST /mcp` (loopback origins are allowed by default) |
 
 ### Network Presets
 
@@ -166,7 +168,7 @@ Every tool also accepts an optional `network` parameter to override the configur
 | `get_network_status` | — | `network` | RPC health, latest ledger sequence, protocol version, endpoints, and `mainnet_writes_allowed` |
 | `get_account` | `account_id` (`G...`) | `asset_code`, `asset_issuer`, `network` | XLM & issued asset balances, sequence number, thresholds, and signers |
 | `get_transaction` | `tx_hash` (64-char hex) | `network` | Status, ledger, decoded envelope, return value, and diagnostic events (RPC + Horizon fallback) |
-| `get_contract_events` | `contract_id` (`C...`) | `start_ledger`, `limit` (1–100, default 20), `network` | Recent contract events with decoded `topics` and `value` |
+| `get_contract_events` | `contract_id` (`C...`) | `start_ledger`, `end_ledger`, `cursor`, `event_type`, `topics`, `limit` (1–100, default 20), `network` | Recent contract events with decoded `topics`, `value`, and pagination `cursor` |
 
 ### Soroban Diagnostics & Introspection
 
@@ -196,6 +198,8 @@ Every tool also accepts an optional `network` parameter to override the configur
 ## MCP Resources & Prompts
 
 ### Resources & Resource Templates
+
+Every resource URI also accepts an optional `?network=<network>` query parameter (e.g., `stellar://network/status?network=mainnet`) to override `STELLAR_NETWORK`.
 
 | URI / Template | Description |
 | --- | --- |

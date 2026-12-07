@@ -1,4 +1,5 @@
-import { NotFoundError } from './errors.js';
+import { NetworkNameSchema, type NetworkName } from './config.js';
+import { NotFoundError, ValidationError } from './errors.js';
 import {
   fetchContractSpec,
   FetchContractSpecInputSchema,
@@ -34,11 +35,40 @@ export const LIST_RESOURCE_TEMPLATES = [
   },
 ];
 
+function parseResourceUri(rawUri: string): {
+  baseUri: string;
+  network?: NetworkName;
+} {
+  const qIdx = rawUri.indexOf('?');
+  if (qIdx === -1) {
+    return { baseUri: rawUri };
+  }
+
+  const baseUri = rawUri.slice(0, qIdx);
+  const params = new URLSearchParams(rawUri.slice(qIdx + 1));
+  const netParam = params.get('network');
+  if (netParam === null) {
+    return { baseUri };
+  }
+
+  const parsedNet = NetworkNameSchema.safeParse(netParam);
+  if (!parsedNet.success) {
+    throw new ValidationError(`Invalid network parameter: ${netParam}`, {
+      uri: rawUri,
+      network: netParam,
+    });
+  }
+
+  return { baseUri, network: parsedNet.data };
+}
+
 export async function readResource(uri: string): Promise<{
   contents: Array<{ uri: string; mimeType: string; text: string }>;
 }> {
-  if (uri === 'stellar://network/status') {
-    const data = await getNetworkStatus({});
+  const { baseUri, network } = parseResourceUri(uri);
+
+  if (baseUri === 'stellar://network/status') {
+    const data = await getNetworkStatus({ network });
     return {
       contents: [
         {
@@ -50,10 +80,11 @@ export async function readResource(uri: string): Promise<{
     };
   }
 
-  const contractMatch = uri.match(/^soroban:\/\/contract\/([^/]+)\/spec$/);
+  const contractMatch = baseUri.match(/^soroban:\/\/contract\/([^/]+)\/spec$/);
   if (contractMatch) {
     const parsed = FetchContractSpecInputSchema.parse({
       contract_id: contractMatch[1],
+      network,
     });
     const data = await fetchContractSpec(parsed);
     return {
@@ -67,10 +98,11 @@ export async function readResource(uri: string): Promise<{
     };
   }
 
-  const accountMatch = uri.match(/^stellar:\/\/account\/([^/]+)$/);
+  const accountMatch = baseUri.match(/^stellar:\/\/account\/([^/]+)$/);
   if (accountMatch) {
     const parsed = GetAccountInputSchema.parse({
       account_id: accountMatch[1],
+      network,
     });
     const data = await getAccount(parsed);
     return {

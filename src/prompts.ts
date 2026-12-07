@@ -1,4 +1,4 @@
-import { NotFoundError } from './errors.js';
+import { NotFoundError, ValidationError } from './errors.js';
 
 export interface PromptDefinition {
   name: string;
@@ -87,6 +87,15 @@ export function getPrompt(
   const prompt = PROMPTS.find((p) => p.name === name);
   if (!prompt) {
     throw new NotFoundError(`Unknown prompt: ${name}`, { name });
+  }
+
+  for (const arg of prompt.arguments) {
+    if (arg.required && !args[arg.name]?.trim()) {
+      throw new ValidationError(
+        `Missing required prompt argument: ${arg.name}`,
+        { prompt: name, argument: arg.name }
+      );
+    }
   }
 
   const netNote = args.network ? ` on network "${args.network}"` : '';

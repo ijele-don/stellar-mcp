@@ -1,7 +1,7 @@
 import { Address, Keypair, xdr } from '@stellar/stellar-sdk';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { NotFoundError } from '../src/errors.js';
+import { NotFoundError, ValidationError } from '../src/errors.js';
 import { createMcpServer } from '../src/index.js';
 import { getPrompt } from '../src/prompts.js';
 import { readResource } from '../src/resources.js';
@@ -94,6 +94,60 @@ describe('MCP resources, prompts, and server factory', () => {
     );
   });
 
+  it('supports ?network= override on resource URIs and rejects invalid networks', async () => {
+    mockSorobanServer.getHealth.mockResolvedValue({ status: 'healthy' });
+    mockSorobanServer.getLatestLedger.mockResolvedValue({
+      id: 'id-m',
+      sequence: 200,
+      protocolVersion: '22',
+    });
+    mockSorobanServer.getVersionInfo.mockResolvedValue(null);
+
+    const netRes = await readResource('stellar://network/status?network=mainnet');
+    expect(JSON.parse(netRes.contents[0].text).network).toBe('mainnet');
+
+    const cid = 'CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC';
+    mockSorobanServer.getLedgerEntries.mockResolvedValue({
+      entries: [
+        {
+          val: xdr.LedgerEntryData.contractData(
+            new xdr.ContractDataEntry({
+              ext: xdr.ExtensionPoint.fromXdrObject({ v: 0 }),
+              contract: new Address(cid).toScAddress(),
+              key: xdr.ScVal.scvLedgerKeyContractInstance(),
+              durability: xdr.ContractDataDurability.persistent,
+              val: xdr.ScVal.scvContractInstance(
+                new xdr.ScContractInstance({
+                  executable:
+                    xdr.ContractExecutable.contractExecutableStellarAsset(),
+                  storage: null,
+                })
+              ),
+            })
+          ),
+        },
+      ],
+    });
+    const specRes = await readResource(`soroban://contract/${cid}/spec?network=mainnet`);
+    expect(JSON.parse(specRes.contents[0].text).network).toBe('mainnet');
+
+    const acctId = Keypair.random().publicKey();
+    mockHorizonServer.loadAccount.mockResolvedValue({
+      accountId: () => acctId,
+      sequenceNumber: () => '1',
+      subentry_count: 0,
+      thresholds: { low_threshold: 0, med_threshold: 0, high_threshold: 0 },
+      signers: [],
+      balances: [],
+    });
+    const acctRes = await readResource(`stellar://account/${acctId}?network=mainnet`);
+    expect(JSON.parse(acctRes.contents[0].text).network).toBe('mainnet');
+
+    await expect(
+      readResource('stellar://network/status?network=invalid')
+    ).rejects.toThrow(ValidationError);
+  });
+
   it('builds all 3 MCP prompts and throws NotFoundError for unknown prompt', () => {
     const debug = getPrompt('debug-failed-tx', {
       tx_hash: 'a'.repeat(64),
@@ -112,6 +166,10 @@ describe('MCP resources, prompts, and server factory', () => {
     expect(review.messages[0].content.text).toContain('inspect_xdr');
 
     expect(() => getPrompt('nonexistent-prompt')).toThrow(NotFoundError);
+    expect(() => getPrompt('audit-contract-storage', {})).toThrow(
+      ValidationError
+    );
+    expect(() => getPrompt('review-xdr-safety', {})).toThrow(ValidationError);
   });
 
   it('createMcpServer creates a configured Server instance', () => {
