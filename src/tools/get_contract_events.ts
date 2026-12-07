@@ -1,3 +1,4 @@
+import { rpc } from '@stellar/stellar-sdk';
 import { z } from 'zod';
 
 import { NetworkError } from '../errors.js';
@@ -12,7 +13,27 @@ export const GetContractEventsInputSchema = z.object({
     .int()
     .positive()
     .optional()
-    .describe('Starting ledger sequence (defaults to latestLedger - 1000)'),
+    .describe('Starting ledger sequence (defaults to max(oldestLedger, latestLedger - 1000))'),
+  end_ledger: z
+    .number()
+    .int()
+    .positive()
+    .optional()
+    .describe('Optional exclusive ending ledger sequence'),
+  cursor: z
+    .string()
+    .min(1)
+    .optional()
+    .describe('Pagination cursor from a previous get_contract_events response'),
+  event_type: z
+    .enum(['contract', 'system'])
+    .default('contract')
+    .describe('Event type filter (default: contract)'),
+  topics: z
+    .array(z.array(z.string().min(1)).min(1).max(4))
+    .max(5)
+    .optional()
+    .describe('Optional topic filters (each segment is "*", "**", or base64 ScVal XDR)'),
   limit: z
     .number()
     .int()
@@ -32,20 +53,40 @@ export async function getContractEvents(input: GetContractEventsInput) {
   const server = getSorobanServer(network);
 
   try {
-    const latest = await server.getLatestLedger();
-    const startLedger =
-      input.start_ledger ?? Math.max(1, latest.sequence - 1000);
+    let startLedger = input.start_ledger;
+    if (!input.cursor && startLedger === undefined) {
+      const health = await server.getHealth().catch(() => null);
+      if (health?.latestLedger) {
+        const oldestSeq = health.oldestLedger ?? 1;
+        startLedger = Math.max(oldestSeq, health.latestLedger - 1000);
+      } else {
+        const latest = await server.getLatestLedger();
+        startLedger = Math.max(1, latest.sequence - 1000);
+      }
+    }
 
-    const res = await server.getEvents({
-      startLedger,
-      filters: [
-        {
-          type: 'contract',
-          contractIds: [input.contract_id],
-        },
-      ],
-      limit: input.limit,
-    });
+    const filters: rpc.Api.EventFilter[] = [
+      {
+        type: input.event_type,
+        contractIds: [input.contract_id],
+        ...(input.topics ? { topics: input.topics } : {}),
+      },
+    ];
+
+    const request: rpc.Api.GetEventsRequest = input.cursor
+      ? {
+          cursor: input.cursor,
+          filters,
+          limit: input.limit,
+        }
+      : {
+          startLedger: startLedger!,
+          ...(input.end_ledger !== undefined ? { endLedger: input.end_ledger } : {}),
+          filters,
+          limit: input.limit,
+        };
+
+    const res = await server.getEvents(request);
 
     const events = (res.events ?? []).map((ev) => ({
       id: ev.id,
@@ -62,8 +103,9 @@ export async function getContractEvents(input: GetContractEventsInput) {
     return {
       contract_id: input.contract_id,
       network,
-      start_ledger: startLedger,
+      ...(startLedger !== undefined ? { start_ledger: startLedger } : {}),
       latest_ledger: res.latestLedger,
+      ...(res.cursor ? { cursor: res.cursor } : {}),
       count: events.length,
       events,
     };

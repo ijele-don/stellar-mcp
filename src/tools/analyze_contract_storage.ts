@@ -3,7 +3,11 @@ import { z } from 'zod';
 
 import { NetworkError, XdrDecodeError } from '../errors.js';
 import { getSorobanServer, resolveNetworkConfig } from '../services/networks.js';
-import { convertJsonToScVal, decodeScVal } from '../services/xdr-decoder.js';
+import {
+  convertJsonToScVal,
+  decodeLedgerKey,
+  decodeScVal,
+} from '../services/xdr-decoder.js';
 import { ContractIdSchema, NetworkOverrideSchema } from './schemas.js';
 
 const DEFAULT_SIZE_THRESHOLD_BYTES = 1_024;
@@ -78,9 +82,39 @@ export async function analyzeContractStorage(
   );
 
   const keys: xdr.LedgerKey[] = [instanceKey];
+  const requestedKeys: Array<{
+    key_xdr: string;
+    key_summary: unknown;
+    storage_type: StorageEntryMetrics['storage_type'];
+  }> = [
+    {
+      key_xdr: instanceKey.toXDR('base64'),
+      key_summary: 'scvLedgerKeyContractInstance',
+      storage_type: 'instance',
+    },
+  ];
+
   for (const rawKey of input.additional_keys ?? []) {
     try {
-      keys.push(xdr.LedgerKey.fromXDR(rawKey, 'base64'));
+      const parsedKey = xdr.LedgerKey.fromXDR(rawKey, 'base64');
+      keys.push(parsedKey);
+      const decoded = decodeLedgerKey(parsedKey);
+      let st: StorageEntryMetrics['storage_type'] = 'unknown';
+      if (parsedKey.type === 'contractCode') {
+        st = 'wasm_code';
+      } else if (parsedKey.type === 'contractData') {
+        st =
+          parsedKey.contractData.key.type === 'scvLedgerKeyContractInstance'
+            ? 'instance'
+            : parsedKey.contractData.durability.name === 'temporary'
+              ? 'temporary'
+              : 'persistent';
+      }
+      requestedKeys.push({
+        key_xdr: parsedKey.toXDR('base64'),
+        key_summary: decoded.key ?? decoded.wasm_hash ?? decoded.type,
+        storage_type: st,
+      });
     } catch (err) {
       throw new XdrDecodeError(
         `Invalid LedgerKey XDR in additional_keys: ${(err as Error).message}`
@@ -90,18 +124,23 @@ export async function analyzeContractStorage(
 
   const contractAddr = new Address(input.contract_id).toScAddress();
   for (const sk of input.storage_keys ?? []) {
-    keys.push(
-      xdr.LedgerKey.contractData(
-        new xdr.LedgerKeyContractData({
-          contract: contractAddr,
-          key: convertJsonToScVal(sk.key, sk.key_type),
-          durability:
-            sk.durability === 'temporary'
-              ? xdr.ContractDataDurability.temporary
-              : xdr.ContractDataDurability.persistent,
-        })
-      )
+    const scKey = convertJsonToScVal(sk.key, sk.key_type);
+    const ledgerKey = xdr.LedgerKey.contractData(
+      new xdr.LedgerKeyContractData({
+        contract: contractAddr,
+        key: scKey,
+        durability:
+          sk.durability === 'temporary'
+            ? xdr.ContractDataDurability.temporary
+            : xdr.ContractDataDurability.persistent,
+      })
     );
+    keys.push(ledgerKey);
+    requestedKeys.push({
+      key_xdr: ledgerKey.toXDR('base64'),
+      key_summary: decodeScVal(scKey),
+      storage_type: sk.durability === 'temporary' ? 'temporary' : 'persistent',
+    });
   }
 
   let latestLedgerSeq: number;
@@ -255,6 +294,16 @@ export async function analyzeContractStorage(
     }
   }
 
+  const foundKeyXdrs = new Set(entries.map((e) => e.key_xdr));
+  const missingKeys = requestedKeys.filter((rk) => !foundKeyXdrs.has(rk.key_xdr));
+  for (const mk of missingKeys) {
+    recommendations.push({
+      severity: mk.storage_type === 'instance' ? 'high' : 'medium',
+      category: 'ttl',
+      message: `Requested ${mk.storage_type} entry (${mk.key_xdr.slice(0, 16)}...) was not returned by RPC; it either does not exist or has expired/been archived.`,
+    });
+  }
+
   return {
     contract_id: input.contract_id,
     network,
@@ -262,6 +311,7 @@ export async function analyzeContractStorage(
     inspected_keys: keys.length,
     found_entries: entries.length,
     entries,
+    ...(missingKeys.length > 0 ? { missing_keys: missingKeys } : {}),
     ...(instanceStorageEntries.length > 0
       ? { instance_storage_entries: instanceStorageEntries }
       : {}),

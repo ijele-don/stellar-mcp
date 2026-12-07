@@ -258,12 +258,39 @@ describe('MCP tool handlers', () => {
 
     const res = await getContractEvents({
       contract_id: CONTRACT_ID,
+      event_type: 'contract',
       limit: 10,
       network: 'testnet',
     });
     expect(res.count).toBe(1);
     expect(res.events[0].topics).toEqual(['transfer']);
     expect(res.events[0].value).toBe(50);
+
+    // Clamps start_ledger to oldestLedger, returns cursor, and forwards topics
+    mockSorobanServer.getHealth.mockResolvedValueOnce({
+      status: 'healthy',
+      latestLedger: 2000,
+      oldestLedger: 1800,
+    });
+    mockSorobanServer.getEvents.mockResolvedValueOnce({
+      latestLedger: 2000,
+      cursor: 'cursor-next-1',
+      events: [],
+    });
+    const clamped = await getContractEvents({
+      contract_id: CONTRACT_ID,
+      event_type: 'system',
+      topics: [['*']],
+      limit: 20,
+      network: 'testnet',
+    });
+    expect(clamped.start_ledger).toBe(1800);
+    expect(clamped.cursor).toBe('cursor-next-1');
+    expect(mockSorobanServer.getEvents).toHaveBeenLastCalledWith({
+      startLedger: 1800,
+      filters: [{ type: 'system', contractIds: [CONTRACT_ID], topics: [['*']] }],
+      limit: 20,
+    });
   });
 
   it('fetchContractSpec returns SAC spec for Stellar Asset Contract', async () => {
@@ -480,7 +507,12 @@ describe('MCP tool handlers', () => {
       'wasm_code',
     ]);
     expect(res.instance_storage_entries).toEqual([{ key: 'admin', value: 1 }]);
+    expect(res.missing_keys).toHaveLength(1);
+    expect(res.missing_keys?.[0].key_summary).toBe('counter');
     expect(res.recommendations.some((r) => r.severity === 'high')).toBe(true);
+    expect(
+      res.recommendations.some((r) => r.message.includes('not returned by RPC'))
+    ).toBe(true);
   });
 
   it('inspectXdr and decodeXdr decode envelopes and TransactionResult', async () => {

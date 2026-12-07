@@ -287,7 +287,31 @@ export const TOOL_REGISTRY: ToolDefinition[] = [
         },
         start_ledger: {
           type: 'number',
-          description: 'Starting ledger sequence (defaults to latestLedger - 1000)',
+          description:
+            'Starting ledger sequence (defaults to max(oldestLedger, latestLedger - 1000))',
+        },
+        end_ledger: {
+          type: 'number',
+          description: 'Optional exclusive ending ledger sequence',
+        },
+        cursor: {
+          type: 'string',
+          description: 'Pagination cursor from a previous get_contract_events response',
+        },
+        event_type: {
+          type: 'string',
+          enum: ['contract', 'system'],
+          default: 'contract',
+          description: 'Event type filter (default: contract)',
+        },
+        topics: {
+          type: 'array',
+          items: {
+            type: 'array',
+            items: { type: 'string' },
+          },
+          description:
+            'Optional topic filters (each segment is "*", "**", or base64 ScVal XDR)',
         },
         limit: {
           type: 'number',
