@@ -15,6 +15,7 @@ import { describe, expect, it } from 'vitest';
 import { ValidationError, XdrDecodeError } from '../src/errors.js';
 import {
   convertJsonToScVal,
+  decodeDiagnosticEvents,
   decodeLedgerEntryData,
   decodeLedgerKey,
   decodeScVal,
@@ -23,6 +24,7 @@ import {
   decodeTransactionEnvelope,
   decodeTransactionMeta,
   decodeTransactionResult,
+  extractSorobanErrorFromEvents,
 } from '../src/services/xdr-decoder.js';
 
 describe('xdr-decoder service', () => {
@@ -185,5 +187,49 @@ describe('xdr-decoder service', () => {
     expect(() => convertJsonToScVal('bad-address', 'address')).toThrow(
       ValidationError
     );
+  });
+
+  it('extractSorobanErrorFromEvents decodes structured scvError diagnostic events', () => {
+    const contractErrEvent = new xdr.DiagnosticEvent({
+      inSuccessfulContractCall: false,
+      event: new xdr.ContractEvent({
+        ext: xdr.ExtensionPoint.fromXdrObject({ v: 0 }),
+        type: xdr.ContractEventType.diagnostic,
+        body: xdr.ContractEventBody.v0(
+          new xdr.ContractEventV0({
+            topics: [xdr.ScVal.scvSymbol('error')],
+            data: xdr.ScVal.scvError(xdr.ScError.sceContract(4)),
+          })
+        ),
+      }),
+    });
+
+    const contractDiag = extractSorobanErrorFromEvents(
+      decodeDiagnosticEvents([contractErrEvent])
+    );
+    expect(contractDiag?.category).toBe('Contract');
+    expect(contractDiag?.contract_error_code).toBe(4);
+
+    const storageErrEvent = new xdr.DiagnosticEvent({
+      inSuccessfulContractCall: false,
+      event: new xdr.ContractEvent({
+        ext: xdr.ExtensionPoint.fromXdrObject({ v: 0 }),
+        type: xdr.ContractEventType.diagnostic,
+        body: xdr.ContractEventBody.v0(
+          new xdr.ContractEventV0({
+            topics: [xdr.ScVal.scvSymbol('error')],
+            data: xdr.ScVal.scvError(
+              xdr.ScError.sceStorage(xdr.ScErrorCode.scecMissingValue)
+            ),
+          })
+        ),
+      }),
+    });
+
+    const storageDiag = extractSorobanErrorFromEvents(
+      decodeDiagnosticEvents([storageErrEvent])
+    );
+    expect(storageDiag?.category).toBe('Storage');
+    expect(storageDiag?.code).toBe('MissingValue');
   });
 });

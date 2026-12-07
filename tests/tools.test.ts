@@ -171,6 +171,34 @@ describe('MCP tool handlers', () => {
     expect(rpcOk.return_value).toBe(99);
     expect(rpcOk.result?.result_code).toBe('txSuccess');
 
+    // Failed RPC transaction with structured scvError diagnostic event
+    const failedEvent = new xdr.DiagnosticEvent({
+      inSuccessfulContractCall: false,
+      event: new xdr.ContractEvent({
+        ext: xdr.ExtensionPoint.fromXdrObject({ v: 0 }),
+        type: xdr.ContractEventType.diagnostic,
+        body: xdr.ContractEventBody.v0(
+          new xdr.ContractEventV0({
+            topics: [xdr.ScVal.scvSymbol('error')],
+            data: xdr.ScVal.scvError(xdr.ScError.sceContract(4)),
+          })
+        ),
+      }),
+    });
+    mockSorobanServer.getTransaction.mockResolvedValueOnce({
+      status: 'FAILED',
+      ledger: 901,
+      createdAt: 1700000001,
+      envelopeXdr: tx.toEnvelope(),
+      resultXdr: okResult,
+      diagnosticEventsXdr: [failedEvent],
+    });
+
+    const rpcFailed = await getTransaction({ tx_hash: txHash, network: 'testnet' });
+    expect(rpcFailed.status).toBe('FAILED');
+    expect(rpcFailed.diagnosis?.category).toBe('Contract');
+    expect(rpcFailed.diagnosis?.contract_error_code).toBe(4);
+
     // Horizon fallback on NOT_FOUND
     mockSorobanServer.getTransaction.mockResolvedValueOnce({ status: 'NOT_FOUND' });
     mockHorizonServer.transactions.mockReturnValue({

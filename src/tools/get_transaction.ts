@@ -10,10 +10,10 @@ import {
 import {
   decodeDiagnosticEvents,
   decodeScVal,
-  decodeSorobanError,
   decodeTransactionEnvelope,
   decodeTransactionMeta,
   decodeTransactionResult,
+  extractSorobanErrorFromEvents,
 } from '../services/xdr-decoder.js';
 import { NetworkOverrideSchema, TxHashSchema } from './schemas.js';
 
@@ -63,13 +63,10 @@ export async function getTransaction(input: GetTransactionInput) {
           ? rpcDiagEvents
           : decodedMeta?.diagnostic_events ?? [];
 
-      let diagnosis;
-      if (res.status === rpc.Api.GetTransactionStatus.FAILED) {
-        const serializedEvents = JSON.stringify(diagnosticEvents);
-        if (/Error\(\s*[A-Za-z0-9_]+\s*,/.test(serializedEvents)) {
-          diagnosis = decodeSorobanError(serializedEvents);
-        }
-      }
+      const diagnosis =
+        res.status === rpc.Api.GetTransactionStatus.FAILED
+          ? extractSorobanErrorFromEvents(diagnosticEvents)
+          : undefined;
 
       return {
         tx_hash: input.tx_hash,

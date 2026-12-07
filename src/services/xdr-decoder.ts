@@ -405,6 +405,33 @@ export function decodeSorobanError(errorMessage: string): SorobanErrorDiagnosis 
   };
 }
 
+export function extractSorobanErrorFromEvents(
+  events: DecodedEvent[]
+): SorobanErrorDiagnosis | undefined {
+  for (const ev of events) {
+    for (const item of [...ev.topics, ev.data]) {
+      if (item && typeof item === 'object' && !Array.isArray(item)) {
+        const obj = item as Record<string, unknown>;
+        if (obj.type === 'contract' && typeof obj.code === 'number') {
+          return decodeSorobanError(`HostError: Error(Contract, #${obj.code})`);
+        }
+        if (obj.type === 'system' && typeof obj.errorType === 'string') {
+          const category = obj.errorType.replace(/^sce/, '');
+          const code =
+            typeof obj.value === 'string'
+              ? obj.value.replace(/^scec/, '')
+              : String(obj.code ?? 'Unknown');
+          return decodeSorobanError(`HostError: Error(${category}, ${code})`);
+        }
+      }
+      if (typeof item === 'string' && /Error\(\s*[A-Za-z0-9_]+\s*,/.test(item)) {
+        return decodeSorobanError(item);
+      }
+    }
+  }
+  return undefined;
+}
+
 function formatScAddress(addr: xdr.ScAddress): string {
   try {
     return Address.fromScAddress(addr).toString();
