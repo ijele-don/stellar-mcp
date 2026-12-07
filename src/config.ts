@@ -27,11 +27,19 @@ export const configSchema = z.object({
   mcpTransport: z.enum(['stdio', 'http']).default('stdio'),
   mcpHttpHost: z.string().min(1).default('127.0.0.1'),
   mcpHttpPort: z.coerce.number().int().min(1).max(65535).default(3000),
+  mcpHttpAuthToken: z.string().min(1).optional(),
+  mcpHttpAllowedOrigins: z.array(z.string().min(1)).default([]),
 });
 
 export type Config = z.infer<typeof configSchema>;
 
 export function parseConfig(env: NodeJS.ProcessEnv = process.env): Config {
+  const allowedOrigins = env.MCP_HTTP_ALLOWED_ORIGINS
+    ? env.MCP_HTTP_ALLOWED_ORIGINS.split(',')
+        .map((s) => s.trim())
+        .filter(Boolean)
+    : [];
+
   const raw = {
     stellarNetwork: env.STELLAR_NETWORK || 'testnet',
     horizonUrl: env.HORIZON_URL || undefined,
@@ -45,6 +53,8 @@ export function parseConfig(env: NodeJS.ProcessEnv = process.env): Config {
     mcpTransport: env.MCP_TRANSPORT || 'stdio',
     mcpHttpHost: env.MCP_HTTP_HOST || '127.0.0.1',
     mcpHttpPort: env.MCP_HTTP_PORT || '3000',
+    mcpHttpAuthToken: env.MCP_HTTP_AUTH_TOKEN || undefined,
+    mcpHttpAllowedOrigins: allowedOrigins,
   };
 
   const parsed = configSchema.safeParse(raw);

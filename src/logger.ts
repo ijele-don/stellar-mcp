@@ -7,6 +7,8 @@ const redactPaths = [
   'secret',
   'secretKey',
   'privateKey',
+  'MCP_HTTP_AUTH_TOKEN',
+  'authorization',
 ];
 
 /**

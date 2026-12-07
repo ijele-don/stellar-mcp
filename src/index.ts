@@ -1,4 +1,6 @@
 #!/usr/bin/env node
+import crypto from 'node:crypto';
+import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -174,7 +176,72 @@ async function startStdio(): Promise<void> {
   process.once('SIGTERM', () => void shutdown('SIGTERM'));
 }
 
+export function isEntrypointModule(
+  argv1: string | undefined,
+  moduleUrl: string
+): boolean {
+  if (!argv1) {
+    return false;
+  }
+  const resolveReal = (p: string): string => {
+    try {
+      return fs.realpathSync(p);
+    } catch {
+      return path.resolve(p);
+    }
+  };
+  return resolveReal(argv1) === resolveReal(fileURLToPath(moduleUrl));
+}
+
+const LOOPBACK_HOSTNAMES = new Set(['localhost', '127.0.0.1', '[::1]', '::1']);
+
+export function isOriginAllowed(
+  origin: string | undefined,
+  allowedOrigins: string[]
+): boolean {
+  if (origin === undefined) {
+    return true;
+  }
+  if (allowedOrigins.includes(origin)) {
+    return true;
+  }
+  try {
+    const parsed = new URL(origin);
+    return LOOPBACK_HOSTNAMES.has(parsed.hostname);
+  } catch {
+    return false;
+  }
+}
+
+export function isBearerAuthorized(
+  authHeader: string | undefined,
+  expectedToken: string | undefined
+): boolean {
+  if (!expectedToken) {
+    return true;
+  }
+  if (!authHeader || !authHeader.startsWith('Bearer ')) {
+    return false;
+  }
+  const provided = Buffer.from(authHeader.slice('Bearer '.length).trim(), 'utf8');
+  const expected = Buffer.from(expectedToken, 'utf8');
+  if (provided.length !== expected.length) {
+    return false;
+  }
+  return crypto.timingSafeEqual(provided, expected);
+}
+
 async function startHttp(): Promise<void> {
+  if (
+    !LOOPBACK_HOSTNAMES.has(config.mcpHttpHost) &&
+    !config.mcpHttpAuthToken
+  ) {
+    logger.warn(
+      { host: config.mcpHttpHost },
+      'HTTP transport is bound to a non-loopback interface without MCP_HTTP_AUTH_TOKEN configured'
+    );
+  }
+
   const httpServer = http.createServer(async (req, res) => {
     const urlPath = (req.url ?? '/').split('?')[0];
 
@@ -187,6 +254,21 @@ async function startHttp(): Promise<void> {
     if (urlPath !== '/mcp') {
       res.writeHead(404, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({ error: 'Not Found' }));
+      return;
+    }
+
+    if (!isOriginAllowed(req.headers.origin, config.mcpHttpAllowedOrigins)) {
+      res.writeHead(403, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: 'Forbidden: disallowed Origin' }));
+      return;
+    }
+
+    if (!isBearerAuthorized(req.headers.authorization, config.mcpHttpAuthToken)) {
+      res.writeHead(401, {
+        'Content-Type': 'application/json',
+        'WWW-Authenticate': 'Bearer',
+      });
+      res.end(JSON.stringify({ error: 'Unauthorized' }));
       return;
     }
 
@@ -245,11 +327,7 @@ async function main(): Promise<void> {
   }
 }
 
-const isEntrypoint =
-  Boolean(process.argv[1]) &&
-  path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url));
-
-if (isEntrypoint) {
+if (isEntrypointModule(process.argv[1], import.meta.url)) {
   main().catch((err) => {
     logger.fatal({ err }, 'Fatal error starting stellar-mcp');
     process.exit(1);
