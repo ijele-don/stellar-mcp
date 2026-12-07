@@ -250,7 +250,8 @@ export const TOOL_REGISTRY: ToolDefinition[] = [
               key: { description: 'Key value (symbol, string, address, or number)' },
               key_type: {
                 type: 'string',
-                description: 'Optional ScVal type hint (symbol, string, address, u32, i128)',
+                description:
+                  'Optional ScVal type hint (symbol, string, address, u32, i128, vec, Vec<T>, map, Map<K,V>, struct, enum, option, Option<T>, timepoint, duration)',
               },
               durability: {
                 type: 'string',
@@ -353,7 +354,7 @@ export const TOOL_REGISTRY: ToolDefinition[] = [
                         type: {
                           type: 'string',
                           description:
-                            'Optional ScVal type hint (address, symbol, string, bool, void, u32, i32, u64, i64, u128, i128, u256, i256, bytes, bytesN)',
+                            'Optional ScVal type hint (address, symbol, string, bool, void, u32, i32, u64, i64, u128, i128, u256, i256, timepoint, duration, bytes, bytesN, vec, Vec<T>, map, Map<K,V>, struct, enum, option, Option<T>)',
                         },
                       },
                       required: ['value'],

@@ -651,24 +651,118 @@ function parseBytesInput(value: unknown): Uint8Array {
   return Buffer.from(trimmed, 'base64');
 }
 
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return (
+    typeof value === 'object' &&
+    value !== null &&
+    !Array.isArray(value) &&
+    !(value instanceof Uint8Array) &&
+    !Buffer.isBuffer(value) &&
+    !(value instanceof Date)
+  );
+}
+
+function isTypedValueWrapper(
+  value: unknown
+): value is { value: unknown; type: string } {
+  if (!isPlainObject(value)) {
+    return false;
+  }
+  const keys = Object.keys(value);
+  return (
+    'value' in value &&
+    typeof value.type === 'string' &&
+    keys.every((k) => k === 'value' || k === 'type')
+  );
+}
+
+function encodeMapEntries(
+  entries: Array<[unknown, unknown]>,
+  keyType?: string,
+  valType?: string
+): xdr.ScVal {
+  return xdr.ScVal.scvMap(
+    entries.map(
+      ([k, v]) =>
+        new xdr.ScMapEntry({
+          key: convertJsonToScVal(k, keyType),
+          val: convertJsonToScVal(v, valType),
+        })
+    )
+  );
+}
+
 export function convertJsonToScVal(
   value: unknown,
   typeHint?: string
 ): xdr.ScVal {
   try {
     if (!typeHint) {
+      if (isTypedValueWrapper(value)) {
+        return convertJsonToScVal(value.value, value.type);
+      }
       if (
         typeof value === 'string' &&
         (StrKey.isValidEd25519PublicKey(value) || StrKey.isValidContract(value))
       ) {
         return new Address(value).toScVal();
       }
+      if (Array.isArray(value)) {
+        return xdr.ScVal.scvVec(value.map((item) => convertJsonToScVal(item)));
+      }
+      if (isPlainObject(value)) {
+        const sortedEntries = Object.entries(value).sort(([a], [b]) =>
+          a.localeCompare(b)
+        );
+        return encodeMapEntries(sortedEntries, 'symbol', undefined);
+      }
       return nativeToScVal(value);
     }
 
-    switch (typeHint) {
+    const trimmedHint = typeHint.trim();
+    const vecMatch = trimmedHint.match(/^Vec<(.+)>$/i);
+    if (trimmedHint === 'vec' || vecMatch) {
+      if (!Array.isArray(value)) {
+        throw new Error(`Expected array for ${trimmedHint}`);
+      }
+      const elemType = vecMatch?.[1]?.trim();
+      return xdr.ScVal.scvVec(
+        value.map((item) => convertJsonToScVal(item, elemType))
+      );
+    }
+
+    const optionMatch = trimmedHint.match(/^Option<(.+)>$/i);
+    if (trimmedHint === 'option' || optionMatch) {
+      if (value === null || value === undefined) {
+        return xdr.ScVal.scvVoid();
+      }
+      return convertJsonToScVal(value, optionMatch?.[1]?.trim());
+    }
+
+    const mapMatch = trimmedHint.match(/^Map<\s*([^,]+)\s*,\s*(.+)\s*>$/i);
+    if (trimmedHint === 'map' || mapMatch) {
+      const keyType = mapMatch?.[1]?.trim();
+      const valType = mapMatch?.[2]?.trim();
+      if (Array.isArray(value)) {
+        const pairs = value.map((pair) => {
+          if (!Array.isArray(pair) || pair.length !== 2) {
+            throw new Error('Expected [key, value] pairs for map array');
+          }
+          return [pair[0], pair[1]] as [unknown, unknown];
+        });
+        return encodeMapEntries(pairs, keyType, valType);
+      }
+      if (isPlainObject(value)) {
+        return encodeMapEntries(Object.entries(value), keyType, valType);
+      }
+      throw new Error(`Expected object or [key, value][] for ${trimmedHint}`);
+    }
+
+    switch (trimmedHint) {
       case 'address':
         return new Address(String(value)).toScVal();
+      case 'muxed_address':
+        return Address.fromString(String(value)).toScVal();
       case 'symbol':
         return xdr.ScVal.scvSymbol(String(value));
       case 'string':
@@ -679,19 +773,53 @@ export function convertJsonToScVal(
         return xdr.ScVal.scvVoid();
       case 'u32':
       case 'i32':
-        return nativeToScVal(Number(value), { type: typeHint });
+        return nativeToScVal(Number(value), { type: trimmedHint });
       case 'u64':
       case 'i64':
       case 'u128':
       case 'i128':
       case 'u256':
       case 'i256':
-        return nativeToScVal(BigInt(String(value)), { type: typeHint });
+      case 'timepoint':
+      case 'duration':
+        return nativeToScVal(BigInt(String(value)), { type: trimmedHint });
       case 'bytes':
       case 'bytesN':
         return xdr.ScVal.scvBytes(parseBytesInput(value));
+      case 'struct': {
+        if (!isPlainObject(value)) {
+          throw new Error('Expected plain object for struct');
+        }
+        const sortedEntries = Object.entries(value).sort(([a], [b]) =>
+          a.localeCompare(b)
+        );
+        return encodeMapEntries(sortedEntries, 'symbol', undefined);
+      }
+      case 'enum':
+      case 'union': {
+        if (typeof value === 'string') {
+          return xdr.ScVal.scvVec([xdr.ScVal.scvSymbol(value)]);
+        }
+        if (Array.isArray(value) && value.length >= 1) {
+          const [tag, ...rest] = value;
+          return xdr.ScVal.scvVec([
+            xdr.ScVal.scvSymbol(String(tag)),
+            ...rest.map((item) => convertJsonToScVal(item)),
+          ]);
+        }
+        if (isPlainObject(value) && typeof value.tag === 'string') {
+          const values = Array.isArray(value.values) ? value.values : [];
+          return xdr.ScVal.scvVec([
+            xdr.ScVal.scvSymbol(value.tag),
+            ...values.map((item) => convertJsonToScVal(item)),
+          ]);
+        }
+        throw new Error(
+          'Expected variant string, [tag, ...values], or { tag, values? } for enum/union'
+        );
+      }
       default:
-        return nativeToScVal(value, { type: typeHint as never });
+        return nativeToScVal(value, { type: trimmedHint as never });
     }
   } catch (err) {
     throw new ValidationError(

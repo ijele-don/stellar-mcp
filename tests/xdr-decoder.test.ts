@@ -189,6 +189,44 @@ describe('xdr-decoder service', () => {
     );
   });
 
+  it('converts recursive and structured Soroban ScVal types (Vec, enum, struct, Option, Map, timepoint, duration)', () => {
+    const g = Keypair.random().publicKey();
+
+    // Enum tuple variant ['Balance', G...] -> [scvSymbol('Balance'), scvAddress(G...)]
+    const enumVal = convertJsonToScVal(['Balance', g], 'enum');
+    expect(enumVal.type).toBe('scvVec');
+    expect(enumVal.vec[0].type).toBe('scvSymbol');
+    expect(enumVal.vec[1].type).toBe('scvAddress');
+    expect(decodeScVal(enumVal)).toEqual(['Balance', g]);
+
+    // Vec<address>
+    const vecAddr = convertJsonToScVal([g], 'Vec<address>');
+    expect(vecAddr.vec[0].type).toBe('scvAddress');
+
+    // Struct with sorted symbol keys
+    const structVal = convertJsonToScVal(
+      { z_addr: g, a_count: { value: 5, type: 'u32' } },
+      'struct'
+    );
+    expect(structVal.type).toBe('scvMap');
+    expect(structVal.map[0].key.type).toBe('scvSymbol');
+    expect(structVal.map[0].key.sym.toString()).toBe('a_count');
+    expect(structVal.map[1].val.type).toBe('scvAddress');
+
+    // Option<u32>
+    expect(convertJsonToScVal(null, 'Option<u32>').type).toBe('scvVoid');
+    expect(decodeScVal(convertJsonToScVal(42, 'Option<u32>'))).toBe(42);
+
+    // Map<symbol, i128>
+    const mapVal = convertJsonToScVal({ alice: '1000' }, 'Map<symbol, i128>');
+    expect(mapVal.map[0].key.type).toBe('scvSymbol');
+    expect(mapVal.map[0].val.type).toBe('scvI128');
+
+    // Timepoint & Duration
+    expect(convertJsonToScVal('1700000000', 'timepoint').type).toBe('scvTimepoint');
+    expect(convertJsonToScVal('3600', 'duration').type).toBe('scvDuration');
+  });
+
   it('extractSorobanErrorFromEvents decodes structured scvError diagnostic events', () => {
     const contractErrEvent = new xdr.DiagnosticEvent({
       inSuccessfulContractCall: false,
