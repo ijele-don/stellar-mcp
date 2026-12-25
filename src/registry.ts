@@ -378,10 +378,10 @@ export const TOOL_REGISTRY: ToolDefinition[] = [
           type: 'array',
           items: {
             type: 'array',
-            items: { type: 'string' },
+            items: {},
           },
           description:
-            'Optional topic filters (each segment is "*", "**", or base64 ScVal XDR)',
+            'Optional topic filters: each segment can be "*", "**", base64 ScVal XDR, "type:value" shorthand (e.g. "symbol:transfer", "address:G..."), or { value, type }',
         },
         limit: {
           type: 'number',

@@ -292,6 +292,43 @@ describe('MCP tool handlers', () => {
       filters: [{ type: 'system', contractIds: [CONTRACT_ID], topics: [['*']] }],
       limit: 20,
     });
+
+    // Encodes human-readable topic shorthand ("symbol:transfer", "address:G...", { value, type })
+    const addr = Keypair.random().publicKey();
+    mockSorobanServer.getHealth.mockResolvedValueOnce({
+      status: 'healthy',
+      latestLedger: 2000,
+      oldestLedger: 1800,
+    });
+    mockSorobanServer.getEvents.mockResolvedValueOnce({
+      latestLedger: 2000,
+      events: [],
+    });
+    await getContractEvents({
+      contract_id: CONTRACT_ID,
+      event_type: 'contract',
+      topics: [['symbol:transfer', `address:${addr}`, { value: 42, type: 'u32' }, '**']],
+      limit: 20,
+      network: 'testnet',
+    });
+    expect(mockSorobanServer.getEvents).toHaveBeenLastCalledWith({
+      startLedger: 1800,
+      filters: [
+        {
+          type: 'contract',
+          contractIds: [CONTRACT_ID],
+          topics: [
+            [
+              xdr.ScVal.scvSymbol('transfer').toXDR('base64'),
+              new Address(addr).toScVal().toXDR('base64'),
+              xdr.ScVal.scvU32(42).toXDR('base64'),
+              '**',
+            ],
+          ],
+        },
+      ],
+      limit: 20,
+    });
   });
 
   it('fetchContractSpec returns SAC spec for Stellar Asset Contract', async () => {

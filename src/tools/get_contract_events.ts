@@ -1,10 +1,18 @@
-import { rpc } from '@stellar/stellar-sdk';
+import { rpc, xdr } from '@stellar/stellar-sdk';
 import { z } from 'zod';
 
 import { NetworkError } from '../errors.js';
 import { getSorobanServer, resolveNetworkConfig } from '../services/networks.js';
-import { decodeScVal } from '../services/xdr-decoder.js';
+import { convertJsonToScVal, decodeScVal } from '../services/xdr-decoder.js';
 import { ContractIdSchema, NetworkOverrideSchema } from './schemas.js';
+
+const TopicSegmentSchema = z.union([
+  z.string().min(1),
+  z.object({
+    value: z.unknown(),
+    type: z.string().optional(),
+  }),
+]);
 
 export const GetContractEventsInputSchema = z.object({
   contract_id: ContractIdSchema,
@@ -30,10 +38,12 @@ export const GetContractEventsInputSchema = z.object({
     .default('contract')
     .describe('Event type filter (default: contract)'),
   topics: z
-    .array(z.array(z.string().min(1)).min(1).max(4))
+    .array(z.array(TopicSegmentSchema).min(1).max(4))
     .max(5)
     .optional()
-    .describe('Optional topic filters (each segment is "*", "**", or base64 ScVal XDR)'),
+    .describe(
+      'Optional topic filters: each segment can be "*", "**", base64 ScVal XDR, "type:value" shorthand (e.g. "symbol:transfer", "address:G..."), or { value, type }'
+    ),
   limit: z
     .number()
     .int()
@@ -47,6 +57,54 @@ export const GetContractEventsInputSchema = z.object({
 export type GetContractEventsInput = z.infer<
   typeof GetContractEventsInputSchema
 >;
+
+const TYPED_TOPIC_PREFIXES = new Set([
+  'symbol',
+  'string',
+  'address',
+  'muxed_address',
+  'bool',
+  'void',
+  'u32',
+  'i32',
+  'u64',
+  'i64',
+  'u128',
+  'i128',
+  'u256',
+  'i256',
+  'bytes',
+  'timepoint',
+  'duration',
+]);
+
+function encodeTopicSegment(
+  segment: z.infer<typeof TopicSegmentSchema>
+): string {
+  if (typeof segment !== 'string') {
+    return convertJsonToScVal(segment.value, segment.type).toXDR('base64');
+  }
+
+  if (segment === '*' || segment === '**') {
+    return segment;
+  }
+
+  const colonIdx = segment.indexOf(':');
+  if (colonIdx > 0) {
+    const prefix = segment.slice(0, colonIdx).trim();
+    if (TYPED_TOPIC_PREFIXES.has(prefix)) {
+      const rawVal = segment.slice(colonIdx + 1);
+      return convertJsonToScVal(rawVal, prefix).toXDR('base64');
+    }
+  }
+
+  try {
+    xdr.ScVal.fromXDR(segment, 'base64');
+    return segment;
+  } catch {
+    return convertJsonToScVal(segment).toXDR('base64');
+  }
+}
 
 export async function getContractEvents(input: GetContractEventsInput) {
   const { network } = resolveNetworkConfig(input.network);
@@ -65,11 +123,15 @@ export async function getContractEvents(input: GetContractEventsInput) {
       }
     }
 
+    const encodedTopics = input.topics?.map((tuple) =>
+      tuple.map((seg) => encodeTopicSegment(seg))
+    );
+
     const filters: rpc.Api.EventFilter[] = [
       {
         type: input.event_type,
         contractIds: [input.contract_id],
-        ...(input.topics ? { topics: input.topics } : {}),
+        ...(encodedTopics ? { topics: encodedTopics } : {}),
       },
     ];
 
