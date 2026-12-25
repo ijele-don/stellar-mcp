@@ -8,6 +8,10 @@ import {
   buildTransaction,
   BuildTransactionInputSchema,
 } from './tools/build_transaction.js';
+import {
+  callContract,
+  CallContractInputSchema,
+} from './tools/call_contract.js';
 import { decodeXdr, DecodeXdrInputSchema } from './tools/decode_xdr.js';
 import {
   diagnoseSorobanError,
@@ -124,6 +128,39 @@ export const TOOL_REGISTRY: ToolDefinition[] = [
         network: NETWORK_JSON_PROPERTY,
       },
       required: ['contract_id'],
+    },
+  },
+  {
+    name: 'call_contract',
+    description:
+      'Execute a read-only Soroban contract call via simulation. Automatically validates method and arguments against the deployed contractspecv0 ABI and decodes the return value, cost, events, and errors without requiring a funded account.',
+    zodSchema: CallContractInputSchema,
+    handler: callContract,
+    inputSchema: {
+      type: 'object',
+      properties: {
+        contract_id: {
+          type: 'string',
+          description: 'Soroban contract ID (C...)',
+        },
+        method: {
+          type: 'string',
+          description: 'Contract function name to invoke',
+        },
+        args: {
+          type: 'array',
+          description:
+            'Arguments as plain JSON values (auto-typed via contractspecv0 ABI) or { value, type } objects',
+          items: {},
+        },
+        source_account: {
+          type: 'string',
+          description:
+            'Optional G... source account for simulation (defaults to an ephemeral read-only account)',
+        },
+        network: NETWORK_JSON_PROPERTY,
+      },
+      required: ['contract_id', 'method'],
     },
   },
   {
@@ -273,6 +310,39 @@ export const TOOL_REGISTRY: ToolDefinition[] = [
     },
   },
   {
+    name: 'call_contract',
+    description:
+      'Execute a read-only Soroban contract call via simulation. Automatically validates method and arguments against the deployed contractspecv0 ABI and decodes the return value, cost, events, and errors without requiring a funded account.',
+    zodSchema: CallContractInputSchema,
+    handler: callContract,
+    inputSchema: {
+      type: 'object',
+      properties: {
+        contract_id: {
+          type: 'string',
+          description: 'Soroban contract ID (C...)',
+        },
+        method: {
+          type: 'string',
+          description: 'Contract function name to invoke',
+        },
+        args: {
+          type: 'array',
+          description:
+            'Arguments as plain JSON values (auto-typed via contractspecv0 ABI) or { value, type } objects',
+          items: {},
+        },
+        source_account: {
+          type: 'string',
+          description:
+            'Optional G... source account for simulation (defaults to an ephemeral read-only account)',
+        },
+        network: NETWORK_JSON_PROPERTY,
+      },
+      required: ['contract_id', 'method'],
+    },
+  },
+  {
     name: 'get_contract_events',
     description:
       'Query recent Soroban contract events for a contract ID and decode their topics and values.',
@@ -321,6 +391,39 @@ export const TOOL_REGISTRY: ToolDefinition[] = [
         network: NETWORK_JSON_PROPERTY,
       },
       required: ['contract_id'],
+    },
+  },
+  {
+    name: 'call_contract',
+    description:
+      'Execute a read-only Soroban contract call via simulation. Automatically validates method and arguments against the deployed contractspecv0 ABI and decodes the return value, cost, events, and errors without requiring a funded account.',
+    zodSchema: CallContractInputSchema,
+    handler: callContract,
+    inputSchema: {
+      type: 'object',
+      properties: {
+        contract_id: {
+          type: 'string',
+          description: 'Soroban contract ID (C...)',
+        },
+        method: {
+          type: 'string',
+          description: 'Contract function name to invoke',
+        },
+        args: {
+          type: 'array',
+          description:
+            'Arguments as plain JSON values (auto-typed via contractspecv0 ABI) or { value, type } objects',
+          items: {},
+        },
+        source_account: {
+          type: 'string',
+          description:
+            'Optional G... source account for simulation (defaults to an ephemeral read-only account)',
+        },
+        network: NETWORK_JSON_PROPERTY,
+      },
+      required: ['contract_id', 'method'],
     },
   },
   {

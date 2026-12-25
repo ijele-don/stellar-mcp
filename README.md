@@ -16,7 +16,7 @@ A lightweight, **zero-CLI-dependency** Model Context Protocol (MCP) server that 
 - [Architecture](#architecture)
 - [Installation & IDE Setup](#installation--ide-setup)
 - [Configuration & Networks](#configuration--networks)
-- [Tools Reference (12)](#tools-reference-12)
+- [Tools Reference (13)](#tools-reference-13)
 - [MCP Resources & Prompts](#mcp-resources--prompts)
 - [Security & Safety Model](#security--safety-model)
 - [Real-World IDE Workflows](#real-world-ide-workflows)
@@ -159,7 +159,7 @@ Every tool also accepts an optional `network` parameter to override the configur
 
 ---
 
-## Tools Reference (12)
+## Tools Reference (13)
 
 ### Network & Ledger Inspection
 
@@ -175,6 +175,7 @@ Every tool also accepts an optional `network` parameter to override the configur
 | Tool | Required Inputs | Optional Inputs | Returns |
 | --- | --- | --- | --- |
 | `fetch_contract_spec` | `contract_id` (`C...`) | `network` | Decoded `contractspecv0` ABI: `functions`, `structs`, `enums`, `unions`, `error_codes` (plus built-in SEP-41 spec for Stellar Asset Contracts) |
+| `call_contract` | `contract_id` (`C...`), `method` | `args` (plain JSON or `{ value, type }`), `source_account`, `network` | One-shot read-only contract call via simulation: ABI-validates method/args and returns decoded `return_value`, `return_types`, `cost`, `auth`, and `events` without needing a funded account |
 | `simulate_transaction` | `xdr` (base64 envelope) | `contract_id`, `network` | `status` (`success` \| `restore_needed` \| `error`), `prepared_xdr`, `auth` tree, `return_value`, CPU/I/O `cost`, `min_resource_fee`, decoded `footprint`, `events`, `restore_preamble`, or `diagnosis` |
 | `diagnose_soroban_error` | `error_message` | `contract_id`, `network` | Error `category`, `code`, root-cause `explanation`, `suggested_fix`, and resolved `#[contracterror]` variant name when `contract_id` is provided |
 | `analyze_contract_storage` | `contract_id` (`C...`) | `additional_keys`, `storage_keys` (structured keys), `size_threshold_bytes` (default 1024), `network` | Instance, WASM code, & keyed entry byte sizes, `instance_storage_entries`, `ttl_remaining_ledgers`, `ttl_remaining_days`, `ttl_status`, and optimization recommendations |
@@ -190,7 +191,7 @@ Every tool also accepts an optional `network` parameter to override the configur
 
 | Tool | Required Inputs | Optional Inputs | Returns |
 | --- | --- | --- | --- |
-| `build_transaction` | `source_account` (`G...`), `operations` (`payment`, `change_trust`, `invoke_contract`, `restore_footprint`, `extend_footprint_ttl`) | `memo`, `fee_stroops`, `timeout_seconds` (default 300), `auto_prepare` (default `false`), `network` | **Unsigned** `unsigned_xdr` (optionally assembled), fetched sequence number, and `XdrInspector` safety report |
+| `build_transaction` | `source_account` (`G...`), `operations` (`payment`, `change_trust`, `invoke_contract`, `restore_footprint`, `extend_footprint_ttl`) | `memo`, `fee_stroops`, `timeout_seconds` (default 300), `auto_prepare` (default `false`), `network` | **Unsigned** `unsigned_xdr` (with ABI-driven `invoke_contract` arg typing), `sep7_uri` for wallet signing, fetched sequence number, and `XdrInspector` safety report |
 | `submit_transaction` | `xdr` (base64 envelope) | `sign` (default `false`), `auto_prepare` (default `false`), `wait_for_result` (default `true`), `wait_timeout_ms` (default 20000), `network` | Submission status, `hash`, confirmed `ledger`, `inspection`, and decoded errors/events (RPC with Horizon fallback). **Blocked on `mainnet` unless `ALLOW_MAINNET_WRITES=true`.** |
 
 ---
@@ -250,7 +251,7 @@ stellar-mcp/
 │   ├── config.ts                   # Zod-validated env configuration
 │   ├── errors.ts                   # Typed StellarMcpError hierarchy
 │   ├── logger.ts                   # stderr-only pino logger with redaction
-│   ├── registry.ts                 # Single source of truth for all 12 tools
+│   ├── registry.ts                 # Single source of truth for all 13 tools
 │   ├── resources.ts                # MCP resources & URI templates
 │   ├── prompts.ts                  # Guided MCP debugging/audit prompts
 │   ├── services/

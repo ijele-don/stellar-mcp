@@ -13,6 +13,10 @@ import { z } from 'zod';
 
 import { config } from '../config.js';
 import { NetworkError, ValidationError, XdrDecodeError } from '../errors.js';
+import {
+  type ContractSpecResult,
+  fetchContractSpecFromNetwork,
+} from '../services/contract-spec.js';
 import { XdrInspector } from '../services/inspector.js';
 import {
   getHorizonServer,
@@ -21,6 +25,7 @@ import {
 } from '../services/networks.js';
 import {
   convertJsonToScVal,
+  convertJsonToScValWithSpec,
   decodeSorobanError,
 } from '../services/xdr-decoder.js';
 import {
@@ -49,17 +54,18 @@ const InvokeContractOpSchema = z.object({
   contract_id: ContractIdSchema,
   method: z.string().min(1),
   args: z
-    .array(
-      z.object({
-        value: z.unknown(),
-        type: z
-          .string()
-          .optional()
-          .describe('Optional ScVal type hint (e.g. address, symbol, string, u32, i128, bool)'),
-      })
-    )
+    .array(z.unknown())
     .optional()
-    .default([]),
+    .default([])
+    .describe(
+      'Arguments as plain JSON values (auto-typed via contractspecv0 ABI) or { value, type? } objects'
+    ),
+  resolve_spec: z
+    .boolean()
+    .optional()
+    .describe(
+      'Validate method & argument types against deployed contractspecv0 ABI (auto-enabled when any arg omits type)'
+    ),
 });
 
 const RestoreFootprintOpSchema = z.object({
@@ -118,6 +124,24 @@ export const BuildTransactionInputSchema = z.object({
 });
 
 export type BuildTransactionInput = z.infer<typeof BuildTransactionInputSchema>;
+
+function extractTypedArg(raw: unknown): {
+  value: unknown;
+  type?: string;
+} {
+  if (typeof raw === 'object' && raw !== null && !Array.isArray(raw)) {
+    const obj = raw as Record<string, unknown>;
+    const keys = Object.keys(obj);
+    if (
+      'value' in obj &&
+      keys.every((k) => k === 'value' || k === 'type') &&
+      (obj.type === undefined || typeof obj.type === 'string')
+    ) {
+      return { value: obj.value, type: obj.type };
+    }
+  }
+  return { value: raw };
+}
 
 function resolveAsset(code: string, issuer?: string): Asset {
   if (code.toUpperCase() === 'XLM' && !issuer) {
@@ -188,7 +212,54 @@ export async function buildTransaction(input: BuildTransactionInput) {
     } else if (op.type === 'invoke_contract') {
       hasSorobanOp = true;
       const contract = new Contract(op.contract_id);
-      const scArgs = op.args.map((a) => convertJsonToScVal(a.value, a.type));
+      const normalizedArgs = op.args.map(extractTypedArg);
+      const needsSpec =
+        op.resolve_spec === true ||
+        (op.resolve_spec !== false && normalizedArgs.some((a) => !a.type));
+
+      let spec: ContractSpecResult | undefined;
+      if (needsSpec) {
+        try {
+          spec = await fetchContractSpecFromNetwork(op.contract_id, network);
+        } catch (err) {
+          if (op.resolve_spec === true || !(err instanceof XdrDecodeError)) {
+            throw err;
+          }
+        }
+      }
+
+      let scArgs: xdr.ScVal[];
+      if (spec) {
+        const fnSpec = spec.functions.find((f) => f.name === op.method);
+        if (!fnSpec) {
+          const available = spec.functions.map((f) => f.name).join(', ');
+          throw new ValidationError(
+            `Method "${op.method}" not found on contract ${op.contract_id}. Available methods: ${available || '(none)'}`,
+            { contract_id: op.contract_id, method: op.method }
+          );
+        }
+        if (normalizedArgs.length !== fnSpec.inputs.length) {
+          const sig = fnSpec.inputs.map((i) => `${i.name}: ${i.type}`).join(', ');
+          throw new ValidationError(
+            `Method "${op.method}(${sig})" expects ${fnSpec.inputs.length} argument(s), got ${normalizedArgs.length}.`,
+            {
+              contract_id: op.contract_id,
+              method: op.method,
+              expected_inputs: fnSpec.inputs,
+            }
+          );
+        }
+        scArgs = normalizedArgs.map((a, idx) =>
+          convertJsonToScValWithSpec(
+            a.value,
+            a.type ?? fnSpec.inputs[idx].type,
+            spec
+          )
+        );
+      } else {
+        scArgs = normalizedArgs.map((a) => convertJsonToScVal(a.value, a.type));
+      }
+
       builder.addOperation(contract.call(op.method, ...scArgs));
     } else if (op.type === 'restore_footprint') {
       hasSorobanOp = true;
@@ -284,6 +355,7 @@ export async function buildTransaction(input: BuildTransactionInput) {
   }
 
   const unsignedXdr = tx.toXDR();
+  const sep7Uri = `web+stellar:tx?xdr=${encodeURIComponent(unsignedXdr)}&network_passphrase=${encodeURIComponent(networkPassphrase)}`;
 
   return {
     network,
@@ -291,6 +363,7 @@ export async function buildTransaction(input: BuildTransactionInput) {
     sequence: tx.sequence,
     fee_stroops: tx.fee,
     unsigned_xdr: unsignedXdr,
+    sep7_uri: sep7Uri,
     prepared,
     ...(minResourceFeeStroops
       ? { min_resource_fee_stroops: minResourceFeeStroops }

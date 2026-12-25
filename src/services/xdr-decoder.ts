@@ -12,6 +12,7 @@ import {
 import { type NetworkName } from '../config.js';
 import { ValidationError, XdrDecodeError } from '../errors.js';
 import { toJsonSafe } from '../utils/json.js';
+import { type ContractSpecResult } from './contract-spec.js';
 import { XdrInspector, type InspectionReport } from './inspector.js';
 import { resolveNetworkConfig } from './networks.js';
 
@@ -827,4 +828,219 @@ export function convertJsonToScVal(
       { value, typeHint }
     );
   }
+}
+
+function splitTopLevelTypeArgs(input: string): string[] {
+  const parts: string[] = [];
+  let depthAngle = 0;
+  let depthParen = 0;
+  let current = '';
+
+  for (const ch of input) {
+    if (ch === '<') depthAngle += 1;
+    else if (ch === '>') depthAngle -= 1;
+    else if (ch === '(') depthParen += 1;
+    else if (ch === ')') depthParen -= 1;
+
+    if (ch === ',' && depthAngle === 0 && depthParen === 0) {
+      if (current.trim()) parts.push(current.trim());
+      current = '';
+    } else {
+      current += ch;
+    }
+  }
+  if (current.trim()) parts.push(current.trim());
+  return parts;
+}
+
+/**
+ * Converts a JSON value to an xdr.ScVal using a contractspecv0 type string
+ * (e.g. "Vec<address>", "Option<i128>", "(u32, symbol)", "BytesN<32>", or a custom UDT name)
+ * and optional ContractSpecResult for resolving custom structs, enums, and unions.
+ */
+export function convertJsonToScValWithSpec(
+  value: unknown,
+  typeSpec: string,
+  spec?: ContractSpecResult
+): xdr.ScVal {
+  const trimmed = typeSpec.trim();
+
+  const vecMatch = trimmed.match(/^Vec<(.+)>$/i);
+  if (vecMatch) {
+    if (!Array.isArray(value)) {
+      throw new ValidationError(`Expected array for ${trimmed}`, {
+        value,
+        typeSpec: trimmed,
+      });
+    }
+    const elemType = vecMatch[1].trim();
+    return xdr.ScVal.scvVec(
+      value.map((item) => convertJsonToScValWithSpec(item, elemType, spec))
+    );
+  }
+
+  const optionMatch = trimmed.match(/^Option<(.+)>$/i);
+  if (optionMatch) {
+    if (value === null || value === undefined) {
+      return xdr.ScVal.scvVoid();
+    }
+    return convertJsonToScValWithSpec(value, optionMatch[1].trim(), spec);
+  }
+
+  const mapMatch = trimmed.match(/^Map<(.+)>$/i);
+  if (mapMatch) {
+    const typeArgs = splitTopLevelTypeArgs(mapMatch[1]);
+    if (typeArgs.length !== 2) {
+      throw new ValidationError(`Invalid Map type spec: ${trimmed}`);
+    }
+    const [keyType, valType] = typeArgs;
+    let entries: Array<[unknown, unknown]>;
+    if (Array.isArray(value)) {
+      entries = value.map((pair) => {
+        if (!Array.isArray(pair) || pair.length !== 2) {
+          throw new ValidationError(
+            `Expected [key, value] pairs for ${trimmed}`
+          );
+        }
+        return [pair[0], pair[1]];
+      });
+    } else if (isPlainObject(value)) {
+      entries = Object.entries(value);
+    } else {
+      throw new ValidationError(
+        `Expected object or [key, value][] for ${trimmed}`
+      );
+    }
+    return xdr.ScVal.scvMap(
+      entries.map(
+        ([k, v]) =>
+          new xdr.ScMapEntry({
+            key: convertJsonToScValWithSpec(k, keyType, spec),
+            val: convertJsonToScValWithSpec(v, valType, spec),
+          })
+      )
+    );
+  }
+
+  if (trimmed.startsWith('(') && trimmed.endsWith(')')) {
+    const inner = trimmed.slice(1, -1).trim();
+    if (!inner) {
+      return xdr.ScVal.scvVoid();
+    }
+    const elemTypes = splitTopLevelTypeArgs(inner);
+    if (!Array.isArray(value) || value.length !== elemTypes.length) {
+      throw new ValidationError(
+        `Expected tuple array of length ${elemTypes.length} for ${trimmed}`,
+        { value, typeSpec: trimmed }
+      );
+    }
+    return xdr.ScVal.scvVec(
+      elemTypes.map((t, i) => convertJsonToScValWithSpec(value[i], t, spec))
+    );
+  }
+
+  const bytesNMatch = trimmed.match(/^BytesN<(\d+)>$/i);
+  if (bytesNMatch) {
+    const expectedLen = Number(bytesNMatch[1]);
+    const buf = parseBytesInput(value);
+    if (buf.length !== expectedLen) {
+      throw new ValidationError(
+        `Expected ${expectedLen} bytes for ${trimmed}, got ${buf.length}`,
+        { typeSpec: trimmed, actualLength: buf.length }
+      );
+    }
+    return xdr.ScVal.scvBytes(buf);
+  }
+
+  if (spec) {
+    const structDef = spec.structs.find((s) => s.name === trimmed);
+    if (structDef) {
+      if (!isPlainObject(value)) {
+        throw new ValidationError(
+          `Expected plain object for struct ${trimmed}`,
+          { value, typeSpec: trimmed }
+        );
+      }
+      const sortedFields = [...structDef.fields].sort((a, b) =>
+        a.name.localeCompare(b.name)
+      );
+      const entries = sortedFields.map((field) => {
+        const hasField = Object.prototype.hasOwnProperty.call(value, field.name);
+        if (!hasField && !/^Option<.+>$/i.test(field.type)) {
+          throw new ValidationError(
+            `Missing required field "${field.name}" (${field.type}) for struct ${trimmed}`,
+            { struct: trimmed, missingField: field.name }
+          );
+        }
+        return new xdr.ScMapEntry({
+          key: xdr.ScVal.scvSymbol(field.name),
+          val: convertJsonToScValWithSpec(value[field.name], field.type, spec),
+        });
+      });
+      return xdr.ScVal.scvMap(entries);
+    }
+
+    const enumDef = spec.enums.find((e) => e.name === trimmed);
+    if (enumDef) {
+      const matched =
+        typeof value === 'string'
+          ? enumDef.cases.find((c) => c.name === value)
+          : typeof value === 'number'
+            ? enumDef.cases.find((c) => c.value === value)
+            : undefined;
+      if (!matched) {
+        throw new ValidationError(
+          `Invalid enum value for ${trimmed}. Expected one of: ${enumDef.cases.map((c) => `${c.name}(${c.value})`).join(', ')}`,
+          { value, enum: trimmed }
+        );
+      }
+      return xdr.ScVal.scvU32(matched.value);
+    }
+
+    const unionDef = spec.unions.find((u) => u.name === trimmed);
+    if (unionDef) {
+      let tag: string;
+      let rawVals: unknown[] = [];
+
+      if (typeof value === 'string') {
+        tag = value;
+      } else if (Array.isArray(value) && value.length >= 1) {
+        tag = String(value[0]);
+        rawVals = value.slice(1);
+      } else if (isPlainObject(value) && typeof value.tag === 'string') {
+        tag = value.tag;
+        rawVals = Array.isArray(value.values) ? value.values : [];
+      } else {
+        throw new ValidationError(
+          `Expected variant string, [tag, ...values], or { tag, values? } for union ${trimmed}`,
+          { value, union: trimmed }
+        );
+      }
+
+      const caseDef = unionDef.cases.find((c) => c.name === tag);
+      if (!caseDef) {
+        throw new ValidationError(
+          `Unknown union case "${tag}" for ${trimmed}. Expected one of: ${unionDef.cases.map((c) => c.name).join(', ')}`,
+          { tag, union: trimmed }
+        );
+      }
+
+      const expectedTypes = caseDef.types ?? [];
+      if (rawVals.length !== expectedTypes.length) {
+        throw new ValidationError(
+          `Union case ${trimmed}::${tag} expects ${expectedTypes.length} value(s), got ${rawVals.length}`,
+          { union: trimmed, tag, expectedTypes }
+        );
+      }
+
+      return xdr.ScVal.scvVec([
+        xdr.ScVal.scvSymbol(tag),
+        ...expectedTypes.map((t, i) =>
+          convertJsonToScValWithSpec(rawVals[i], t, spec)
+        ),
+      ]);
+    }
+  }
+
+  return convertJsonToScVal(value, trimmed);
 }

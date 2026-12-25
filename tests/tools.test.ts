@@ -20,6 +20,7 @@ import {
   BuildTransactionInputSchema,
   buildTransaction,
 } from '../src/tools/build_transaction.js';
+import { callContract } from '../src/tools/call_contract.js';
 import { decodeXdr } from '../src/tools/decode_xdr.js';
 import { diagnoseSorobanError } from '../src/tools/diagnose_soroban_error.js';
 import { fetchContractSpec } from '../src/tools/fetch_contract_spec.js';
@@ -759,5 +760,80 @@ describe('MCP tool handlers', () => {
         memo: '🚀'.repeat(10),
       })
     ).toThrow();
+  });
+
+  it('callContract validates against SAC spec, simulates read-only, and returns sep7_uri on buildTransaction', async () => {
+    const src = Keypair.random().publicKey();
+    const instanceVal = xdr.LedgerEntryData.contractData(
+      new xdr.ContractDataEntry({
+        ext: xdr.ExtensionPoint.fromXdrObject({ v: 0 }),
+        contract: new Address(CONTRACT_ID).toScAddress(),
+        key: xdr.ScVal.scvLedgerKeyContractInstance(),
+        durability: xdr.ContractDataDurability.persistent,
+        val: xdr.ScVal.scvContractInstance(
+          new xdr.ScContractInstance({
+            executable: xdr.ContractExecutable.contractExecutableStellarAsset(),
+            storage: [],
+          })
+        ),
+      })
+    );
+
+    mockSorobanServer.getLedgerEntries.mockResolvedValue({
+      entries: [{ val: instanceVal }],
+    });
+
+    const dataBuilder = new SorobanDataBuilder()
+      .setResources(500, 50, 0)
+      .setResourceFee(120);
+    mockSorobanServer.simulateTransaction.mockResolvedValueOnce({
+      id: 'sim-read',
+      latestLedger: 200,
+      minResourceFee: '120',
+      transactionData: dataBuilder,
+      events: [],
+      result: { retval: xdr.ScVal.scvI128(new xdr.Int128Parts({ hi: 0n, lo: 5000000n })), auth: [] },
+      _parsed: true,
+    });
+
+    const res = await callContract({
+      contract_id: CONTRACT_ID,
+      method: 'balance',
+      args: [src],
+      network: 'testnet',
+    });
+
+    expect(res.status).toBe('success');
+    if (res.status === 'success') {
+      expect(res.return_types).toEqual(['i128']);
+      expect(res.return_value).toBe('5000000');
+    }
+
+    await expect(
+      callContract({
+        contract_id: CONTRACT_ID,
+        method: 'nonexistent_fn',
+        args: [],
+        network: 'testnet',
+      })
+    ).rejects.toThrow(/not found on contract/);
+
+    mockHorizonServer.loadAccount.mockResolvedValueOnce(new Account(src, '10'));
+    const built = await buildTransaction({
+      source_account: src,
+      operations: [
+        {
+          type: 'invoke_contract',
+          contract_id: CONTRACT_ID,
+          method: 'balance',
+          args: [src],
+        },
+      ],
+      timeout_seconds: 300,
+      auto_prepare: false,
+      network: 'testnet',
+    });
+    expect(built.sep7_uri).toMatch(/^web\+stellar:tx\?xdr=/);
+    expect(built.sep7_uri).toContain('network_passphrase=');
   });
 });

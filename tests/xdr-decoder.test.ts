@@ -15,6 +15,7 @@ import { describe, expect, it } from 'vitest';
 import { ValidationError, XdrDecodeError } from '../src/errors.js';
 import {
   convertJsonToScVal,
+  convertJsonToScValWithSpec,
   decodeDiagnosticEvents,
   decodeLedgerEntryData,
   decodeLedgerKey,
@@ -269,5 +270,90 @@ describe('xdr-decoder service', () => {
     );
     expect(storageDiag?.category).toBe('Storage');
     expect(storageDiag?.code).toBe('MissingValue');
+  });
+
+  it('convertJsonToScValWithSpec encodes structs, enums, unions, tuples, and BytesN from ABI', () => {
+    const mockSpec = {
+      contract_id: 'CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC',
+      network: 'testnet',
+      functions: [],
+      structs: [
+        {
+          name: 'TransferParams',
+          fields: [
+            { name: 'amount', type: 'i128' },
+            { name: 'to', type: 'address' },
+          ],
+        },
+      ],
+      enums: [
+        {
+          name: 'Status',
+          cases: [
+            { name: 'Pending', value: 0 },
+            { name: 'Active', value: 1 },
+          ],
+        },
+      ],
+      unions: [
+        {
+          name: 'Action',
+          cases: [
+            { name: 'Pause' },
+            { name: 'Mint', types: ['address', 'i128'] },
+          ],
+        },
+      ],
+      error_codes: [],
+    };
+
+    const addr = Keypair.random().publicKey();
+    const structVal = convertJsonToScValWithSpec(
+      { to: addr, amount: '500' },
+      'TransferParams',
+      mockSpec
+    );
+    expect(structVal.type).toBe('scvMap');
+    expect(structVal.map[0].key.sym.toString()).toBe('amount');
+    expect(structVal.map[0].val.type).toBe('scvI128');
+    expect(structVal.map[1].key.sym.toString()).toBe('to');
+    expect(structVal.map[1].val.type).toBe('scvAddress');
+
+    const enumVal = convertJsonToScValWithSpec('Active', 'Status', mockSpec);
+    expect(enumVal.type).toBe('scvU32');
+    expect(enumVal.u32).toBe(1);
+
+    const unionVoid = convertJsonToScValWithSpec('Pause', 'Action', mockSpec);
+    expect(unionVoid.type).toBe('scvVec');
+    expect(unionVoid.vec[0].sym.toString()).toBe('Pause');
+
+    const unionTuple = convertJsonToScValWithSpec(
+      { tag: 'Mint', values: [addr, '1000'] },
+      'Action',
+      mockSpec
+    );
+    expect(unionTuple.type).toBe('scvVec');
+    expect(unionTuple.vec[0].sym.toString()).toBe('Mint');
+    expect(unionTuple.vec[1].type).toBe('scvAddress');
+    expect(unionTuple.vec[2].type).toBe('scvI128');
+
+    const tupleVal = convertJsonToScValWithSpec(
+      [42, 'hello'],
+      '(u32, symbol)',
+      mockSpec
+    );
+    expect(tupleVal.type).toBe('scvVec');
+    expect(tupleVal.vec[0].type).toBe('scvU32');
+    expect(tupleVal.vec[1].type).toBe('scvSymbol');
+
+    const bytesNVal = convertJsonToScValWithSpec(
+      '0x' + 'ab'.repeat(32),
+      'BytesN<32>',
+      mockSpec
+    );
+    expect(bytesNVal.type).toBe('scvBytes');
+    expect(() =>
+      convertJsonToScValWithSpec('0xabcd', 'BytesN<32>', mockSpec)
+    ).toThrow();
   });
 });
