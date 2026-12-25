@@ -2,6 +2,7 @@ import { rpc } from '@stellar/stellar-sdk';
 import { z } from 'zod';
 
 import { NetworkError, NotFoundError } from '../errors.js';
+import { fetchContractSpecFromNetwork } from '../services/contract-spec.js';
 import {
   getHorizonServer,
   getSorobanServer,
@@ -63,10 +64,38 @@ export async function getTransaction(input: GetTransactionInput) {
           ? rpcDiagEvents
           : decodedMeta?.diagnostic_events ?? [];
 
-      const diagnosis =
+      let diagnosis =
         res.status === rpc.Api.GetTransactionStatus.FAILED
           ? extractSorobanErrorFromEvents(diagnosticEvents)
           : undefined;
+
+      if (diagnosis?.contract_error_code !== undefined) {
+        const failedContractId =
+          diagnosticEvents.find(
+            (e) => e.contract_id && e.in_successful_contract_call === false
+          )?.contract_id ??
+          diagnosticEvents.find((e) => e.contract_id)?.contract_id;
+
+        if (failedContractId) {
+          try {
+            const spec = await fetchContractSpecFromNetwork(
+              failedContractId,
+              network
+            );
+            const matched = spec.error_codes.find(
+              (e) => e.value === diagnosis!.contract_error_code
+            );
+            if (matched) {
+              diagnosis = {
+                ...diagnosis,
+                explanation: `Contract ${failedContractId} returned error #${matched.value}: ${matched.name}${matched.doc ? ` — ${matched.doc}` : ''}`,
+              };
+            }
+          } catch {
+            // Keep base diagnosis if spec lookup fails.
+          }
+        }
+      }
 
       return {
         tx_hash: input.tx_hash,
