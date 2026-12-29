@@ -63,6 +63,7 @@ export interface ContractSpecResult {
   network: string;
   is_stellar_asset_contract?: boolean;
   wasm_hash?: string;
+  wasm_size_bytes?: number;
   functions: SpecFunction[];
   structs: SpecStruct[];
   enums: SpecEnum[];
@@ -351,6 +352,7 @@ export async function fetchContractSpecFromNetwork(
     contract_id: contractId,
     network: net,
     wasm_hash: Buffer.from(wasmHash.value).toString('hex'),
+    wasm_size_bytes: wasmBytes.length,
     ...parsed,
   };
 

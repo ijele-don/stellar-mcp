@@ -5,9 +5,10 @@ import { TOOL_MAP, TOOL_REGISTRY } from '../src/registry.js';
 import { LIST_RESOURCES, LIST_RESOURCE_TEMPLATES } from '../src/resources.js';
 
 describe('MCP registry, resources, and prompts', () => {
-  it('registers all 13 unique tools with valid schemas', () => {
-    expect(TOOL_REGISTRY).toHaveLength(13);
-    expect(TOOL_MAP.size).toBe(13);
+  it('registers all 14 unique tools with valid schemas', () => {
+    expect(TOOL_REGISTRY).toHaveLength(14);
+    expect(TOOL_MAP.size).toBe(14);
+    expect(TOOL_MAP.has('compare_contract_wasm')).toBe(true);
 
     for (const tool of TOOL_REGISTRY) {
       expect(tool.name).toMatch(/^[a-z0-9_]+$/);

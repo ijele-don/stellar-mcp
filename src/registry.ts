@@ -12,6 +12,10 @@ import {
   callContract,
   CallContractInputSchema,
 } from './tools/call_contract.js';
+import {
+  compareContractWasm,
+  CompareContractWasmInputSchema,
+} from './tools/compare_contract_wasm.js';
 import { decodeXdr, DecodeXdrInputSchema } from './tools/decode_xdr.js';
 import {
   diagnoseSorobanError,
@@ -128,6 +132,32 @@ export const TOOL_REGISTRY: ToolDefinition[] = [
         network: NETWORK_JSON_PROPERTY,
       },
       required: ['contract_id'],
+    },
+  },
+  {
+    name: 'compare_contract_wasm',
+    description:
+      'Compare a local compiled Soroban .wasm file against a deployed contract (or a baseline local .wasm) to detect ABI drift, breaking signature/type changes, WASM hash mismatch, and 64 KiB size limits.',
+    zodSchema: CompareContractWasmInputSchema,
+    handler: compareContractWasm,
+    inputSchema: {
+      type: 'object',
+      properties: {
+        wasm_path: {
+          type: 'string',
+          description: 'Path to local compiled Soroban .wasm file',
+        },
+        contract_id: {
+          type: 'string',
+          description: 'Deployed Soroban contract ID (C...) to compare against',
+        },
+        baseline_wasm_path: {
+          type: 'string',
+          description: 'Alternative baseline local .wasm file path for offline comparison',
+        },
+        network: NETWORK_JSON_PROPERTY,
+      },
+      required: ['wasm_path'],
     },
   },
   {
