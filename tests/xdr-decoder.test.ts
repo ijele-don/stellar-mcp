@@ -356,4 +356,31 @@ describe('xdr-decoder service', () => {
       convertJsonToScValWithSpec('0xabcd', 'BytesN<32>', mockSpec)
     ).toThrow();
   });
+
+  it('diagnoses expanded Soroban host errors, sce*/scec* prefixes, and classic result codes', () => {
+    const arith = decodeSorobanError(
+      'HostError: Error(sceWasmVm, scecArithDomain)'
+    );
+    expect(arith.category).toBe('WasmVm');
+    expect(arith.code).toBe('ArithDomain');
+    expect(arith.explanation).toContain('Arithmetic domain error');
+
+    const cryptoErr = decodeSorobanError('Error(Crypto, InvalidAction)');
+    expect(cryptoErr.category).toBe('Crypto');
+    expect(cryptoErr.explanation).toContain('Cryptographic verification');
+
+    const synth = decodeSorobanError('Error(Object, ArithDomain)');
+    expect(synth.category).toBe('Object');
+    expect(synth.explanation).toContain('host object');
+    expect(synth.explanation).toContain('arithmetic');
+
+    const badSeq = decodeSorobanError('Transaction failed: tx_bad_seq');
+    expect(badSeq.category).toBe('Transaction');
+    expect(badSeq.code).toBe('tx_bad_seq');
+    expect(badSeq.suggested_fix).toContain('get_account');
+
+    const underfunded = decodeSorobanError('op_underfunded');
+    expect(underfunded.category).toBe('Operation');
+    expect(underfunded.code).toBe('op_underfunded');
+  });
 });

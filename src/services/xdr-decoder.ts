@@ -308,17 +308,39 @@ const KNOWN_ERROR_GUIDES: Record<
   string,
   { explanation: string; suggested_fix: string }
 > = {
+  // Storage
   'Storage:MissingValue': {
     explanation:
       'The contract attempted to read a ledger storage key that does not exist or has expired/been archived.',
     suggested_fix:
       'Verify the contract is initialized, check the storage key & durability tier (instance/persistent/temporary), or simulate to see if ledger entry restoration is needed.',
   },
+  'Storage:ExistingValue': {
+    explanation:
+      'The contract attempted to create or initialize a storage entry that already exists.',
+    suggested_fix:
+      'Check whether the contract or key is already initialized; avoid re-initializing existing state.',
+  },
   'Storage:ExceededLimit': {
-    explanation: 'The contract storage read/write exceeded Soroban ledger entry size or count limits.',
+    explanation:
+      'The contract storage read/write exceeded Soroban ledger entry size or count limits.',
     suggested_fix:
       'Split large maps/vectors into separate persistent keys rather than storing them in a single instance or map entry.',
   },
+  'Storage:InvalidInput': {
+    explanation:
+      'An invalid storage key, durability tier, or ledger entry payload was passed to a storage host function.',
+    suggested_fix:
+      'Verify the storage key ScVal encoding and durability tier (instance, persistent, temporary).',
+  },
+  'Storage:InvalidAction': {
+    explanation:
+      'The requested storage operation is not permitted in the current contract execution state.',
+    suggested_fix:
+      'Ensure the contract is not attempting a disallowed write during a read-only or invalid context.',
+  },
+
+  // Auth
   'Auth:InvalidAction': {
     explanation:
       'Authorization check (`require_auth`) failed or an unexpected invocation was present in the auth tree.',
@@ -330,34 +352,286 @@ const KNOWN_ERROR_GUIDES: Record<
     suggested_fix:
       'Re-run simulateTransaction to regenerate fresh SorobanAuthorizationEntry payloads and re-sign.',
   },
+  'Auth:MissingValue': {
+    explanation:
+      'A required SorobanAuthorizationEntry or signature credential was missing for `require_auth` / `require_auth_for_args`.',
+    suggested_fix:
+      'Simulate the transaction with auto_prepare=true to populate all required auth entries and sign each one.',
+  },
+  'Auth:ExceededLimit': {
+    explanation:
+      'Authorization tree depth, entry count, or signature verification exceeded Soroban host limits.',
+    suggested_fix:
+      'Reduce nested cross-contract auth depth or split multi-signer operations across transactions.',
+  },
+
+  // Budget
   'Budget:ExceededLimit': {
     explanation:
       'Transaction execution exceeded the Soroban CPU instruction or memory byte budget.',
     suggested_fix:
       'Optimize loops/allocations in the contract, reduce storage deserialization size, or split batch operations across multiple transactions.',
   },
+  'Budget:InternalError': {
+    explanation: 'Internal metering failure in the Soroban host budget tracker.',
+    suggested_fix:
+      'Retry simulation against a healthy RPC node or inspect transaction footprint and resource limits.',
+  },
+
+  // WasmVm
   'WasmVm:InvalidAction': {
     explanation:
       'The contract WASM VM trapped (e.g., unreachable, panic!, integer overflow, or unwrap() on None/Err).',
     suggested_fix:
       'Inspect the contract panic/assert conditions and diagnostic events from simulateTransaction to locate the failing assertion.',
   },
+  'WasmVm:ArithDomain': {
+    explanation:
+      'Arithmetic domain error inside the contract WASM VM (e.g., division by zero or checked/overflowing integer arithmetic).',
+    suggested_fix:
+      'Check divisors, subtraction underflows, and checked_* math in the failing contract function.',
+  },
+  'WasmVm:IndexBounds': {
+    explanation:
+      'Out-of-bounds memory, table, or vector/slice index access inside the contract WASM VM.',
+    suggested_fix:
+      'Verify array/vector lengths and indices before indexing in the contract.',
+  },
+  'WasmVm:InvalidInput': {
+    explanation: 'Invalid argument or host-call input passed by or to the contract WASM module.',
+    suggested_fix:
+      'Check function argument types against fetch_contract_spec and inspect diagnostic events.',
+  },
+  'WasmVm:UnexpectedType': {
+    explanation: 'WASM VM encountered an unexpected value type during host-to-guest conversion.',
+    suggested_fix:
+      'Verify the deployed WASM ABI matches the caller arguments via fetch_contract_spec.',
+  },
+  'WasmVm:UnexpectedSize': {
+    explanation: 'WASM VM encountered an unexpected byte or buffer length.',
+    suggested_fix:
+      'Check fixed-length byte arrays (e.g. BytesN<32>) and linear memory bounds.',
+  },
+  'WasmVm:ExceededLimit': {
+    explanation: 'Contract WASM execution exceeded VM stack, memory pages, or call depth limits.',
+    suggested_fix:
+      'Reduce recursion depth, stack allocations, or linear memory growth in the contract.',
+  },
+  'WasmVm:InternalError': {
+    explanation: 'Internal WASM VM execution error in the Soroban host.',
+    suggested_fix:
+      'Recompile with the target soroban-sdk version and re-simulate on RPC.',
+  },
+
+  // Context
   'Context:InvalidAction': {
-    explanation: 'Invalid host context action (e.g., calling an invalid cross-contract target or unsupported host operation).',
+    explanation:
+      'Invalid host context action (e.g., calling an invalid cross-contract target or unsupported host operation).',
     suggested_fix:
       'Verify the target contract ID exists on the selected network and the invoked function name & argument types match the contract spec.',
   },
+  'Context:InvalidInput': {
+    explanation: 'Invalid argument passed to a Soroban host context operation (e.g., event topics or contract address).',
+    suggested_fix:
+      'Check contract addresses, function symbols, and event topic/data encoding.',
+  },
+  'Context:MissingValue': {
+    explanation: 'Referenced contract instance, WASM hash, or context resource does not exist on the ledger.',
+    suggested_fix:
+      'Confirm the contract is deployed and not archived on the target network.',
+  },
+  'Context:ExceededLimit': {
+    explanation: 'Host context exceeded allowed call depth, event size, or return data limits.',
+    suggested_fix:
+      'Reduce cross-contract call nesting or event payload sizes.',
+  },
+
+  // Value
   'Value:InvalidInput': {
     explanation: 'An ScVal argument or return value has an unexpected type or invalid encoding.',
     suggested_fix:
       'Check the contract spec via fetch_contract_spec and verify each argument ScVal type (e.g., u32 vs i128 vs Symbol vs Address).',
   },
+  'Value:UnexpectedType': {
+    explanation: 'An ScVal had a different variant type than the host or contract expected.',
+    suggested_fix:
+      'Compare argument types against fetch_contract_spec (e.g., Symbol vs String, u32 vs i128).',
+  },
+  'Value:UnexpectedSize': {
+    explanation: 'An ScVal byte array, symbol, or vector had an unexpected length.',
+    suggested_fix:
+      'Verify BytesN<N> lengths (e.g. 32 bytes for hashes) and symbol/string lengths.',
+  },
+  'Value:ArithDomain': {
+    explanation: 'Numeric ScVal conversion or arithmetic exceeded valid domain bounds (e.g. negative value for unsigned type).',
+    suggested_fix:
+      'Ensure numeric inputs fit within the target integer bit-width and signedness.',
+  },
+  'Value:IndexBounds': {
+    explanation: 'Index out of bounds when accessing an ScVal vector or tuple.',
+    suggested_fix:
+      'Verify tuple/vector lengths match what the contract expects.',
+  },
+
+  // Object
+  'Object:MissingValue': {
+    explanation: 'Referenced host object handle (Vec, Map, Bytes, Address) was not found.',
+    suggested_fix:
+      'Ensure object handles or keys exist before reading from host objects.',
+  },
+  'Object:IndexBounds': {
+    explanation: 'Out-of-bounds index access on a host Vec or Bytes object.',
+    suggested_fix:
+      'Check collection length before indexing in the contract.',
+  },
+  'Object:UnexpectedType': {
+    explanation: 'Host object handle pointed to a different ScVal object type than expected.',
+    suggested_fix:
+      'Verify the contract ABI types for structs, maps, and vectors.',
+  },
+  'Object:UnexpectedSize': {
+    explanation: 'Host object (e.g. BytesN or fixed array) size did not match expected length.',
+    suggested_fix:
+      'Check expected byte/element lengths in the contract spec.',
+  },
+  'Object:InvalidInput': {
+    explanation: 'Invalid input supplied to a host object manipulation function.',
+    suggested_fix:
+      'Verify map key ordering, vector arguments, and ScVal types.',
+  },
+
+  // Crypto
+  'Crypto:InvalidInput': {
+    explanation: 'Cryptographic host function received malformed key, signature, or message bytes.',
+    suggested_fix:
+      'Verify ed25519/secp256k1 public key, signature, and hash byte lengths.',
+  },
+  'Crypto:InvalidAction': {
+    explanation: 'Cryptographic verification failed (e.g. invalid ed25519 or secp256k1 signature).',
+    suggested_fix:
+      'Check the signing keypair, payload hash/preimage, and signature encoding.',
+  },
+  'Crypto:UnexpectedSize': {
+    explanation: 'Cryptographic input had an unexpected byte length (e.g. 32-byte key or 64-byte signature).',
+    suggested_fix:
+      'Ensure keys, hashes, and signatures match exact expected byte sizes.',
+  },
+
+  // Events
+  'Events:InvalidInput': {
+    explanation: 'Invalid event topic or data ScVal emitted by the contract.',
+    suggested_fix:
+      'Ensure event topics are valid ScVals and within Soroban topic count limits.',
+  },
+  'Events:ExceededLimit': {
+    explanation: 'Contract emitted too many events or exceeded event size limits.',
+    suggested_fix:
+      'Reduce per-invocation event count or payload sizes.',
+  },
+  'Events:InvalidAction': {
+    explanation: 'Event emission is not permitted in the current execution context.',
+    suggested_fix:
+      'Check whether the contract is invoking event emission from an invalid context.',
+  },
 };
+
+const CATEGORY_GUIDES: Record<string, string> = {
+  Storage: 'Ledger storage read/write operation failed.',
+  Auth: 'Soroban authorization (`require_auth`) verification failed.',
+  Budget: 'Soroban CPU instruction or memory budget check failed.',
+  WasmVm: 'Contract WASM virtual machine execution trapped.',
+  Context: 'Soroban host execution context rejected the operation.',
+  Value: 'ScVal value validation or conversion failed.',
+  Object: 'Soroban host object (Vec/Map/Bytes) operation failed.',
+  Crypto: 'Soroban cryptographic host function failed.',
+  Events: 'Contract event emission failed.',
+};
+
+const CODE_GUIDES: Record<string, string> = {
+  MissingValue: 'A required key, entry, or credential was missing or archived.',
+  ExistingValue: 'An entry or key already exists.',
+  ExceededLimit: 'A Soroban size, count, depth, or resource limit was exceeded.',
+  InvalidInput: 'An input value or encoding was invalid.',
+  InvalidAction: 'The requested action is not allowed in the current state.',
+  InternalError: 'An internal host error occurred.',
+  UnexpectedType: 'A value had an unexpected ScVal or host object type.',
+  UnexpectedSize: 'A value or buffer had an unexpected byte/element length.',
+  ArithDomain: 'An arithmetic overflow, underflow, or division by zero occurred.',
+  IndexBounds: 'An index was out of bounds.',
+};
+
+const CLASSIC_RESULT_GUIDES: Record<
+  string,
+  { category: string; explanation: string; suggested_fix: string }
+> = {
+  tx_bad_seq: {
+    category: 'Transaction',
+    explanation: 'Transaction sequence number does not match the source account current sequence + 1.',
+    suggested_fix: 'Fetch the latest account sequence via get_account or rebuild with build_transaction.',
+  },
+  tx_insufficient_fee: {
+    category: 'Transaction',
+    explanation: 'Transaction fee is below the network minimum or Soroban resource fee.',
+    suggested_fix: 'Run simulate_transaction to get min_resource_fee_stroops or set auto_prepare=true.',
+  },
+  tx_bad_auth: {
+    category: 'Transaction',
+    explanation: 'Missing, invalid, or insufficient signatures for the transaction source account/thresholds.',
+    suggested_fix: 'Verify the signing keypair, network passphrase, and account signer weights.',
+  },
+  tx_insufficient_balance: {
+    category: 'Transaction',
+    explanation: 'Source account has insufficient XLM balance to cover the fee and minimum reserve.',
+    suggested_fix: 'Fund the account (or use Friendbot on testnet) and check reserves with get_account.',
+  },
+  tx_soroban_invalid: {
+    category: 'Transaction',
+    explanation: 'Soroban transaction data (footprint, resource limits, or refundable fee) is invalid.',
+    suggested_fix: 'Re-run simulate_transaction and assemble the prepared XDR before signing.',
+  },
+  op_underfunded: {
+    category: 'Operation',
+    explanation: 'Source account does not have enough asset balance above its minimum reserve.',
+    suggested_fix: 'Check balances and subentry reserves using get_account.',
+  },
+  op_no_trust: {
+    category: 'Operation',
+    explanation: 'Destination or source account lacks a trustline for the specified non-native asset.',
+    suggested_fix: 'Submit a change_trust operation for the asset before transferring.',
+  },
+  op_not_authorized: {
+    category: 'Operation',
+    explanation: 'Account trustline is not authorized by the asset issuer (AUTH_REQUIRED).',
+    suggested_fix: 'Request issuer authorization for the trustline.',
+  },
+  op_line_full: {
+    category: 'Operation',
+    explanation: 'Destination trustline limit would be exceeded by this payment.',
+    suggested_fix: 'Increase the destination trustline limit via change_trust.',
+  },
+};
+
+function normalizeErrorToken(token: string, prefixRegex: RegExp): string {
+  return token.trim().replace(prefixRegex, '');
+}
 
 export function decodeSorobanError(errorMessage: string): SorobanErrorDiagnosis {
   const hostMatch = errorMessage.match(/Error\(\s*([A-Za-z0-9_]+)\s*,\s*([^)]+)\s*\)/);
 
   if (!hostMatch) {
+    const lower = errorMessage.toLowerCase();
+    for (const [classicCode, classicGuide] of Object.entries(CLASSIC_RESULT_GUIDES)) {
+      if (lower.includes(classicCode)) {
+        return {
+          raw: errorMessage,
+          category: classicGuide.category,
+          code: classicCode,
+          explanation: classicGuide.explanation,
+          suggested_fix: classicGuide.suggested_fix,
+        };
+      }
+    }
+
     return {
       raw: errorMessage,
       category: 'Unknown',
@@ -368,8 +642,8 @@ export function decodeSorobanError(errorMessage: string): SorobanErrorDiagnosis 
     };
   }
 
-  const category = hostMatch[1].trim();
-  const code = hostMatch[2].trim();
+  const category = normalizeErrorToken(hostMatch[1], /^sce/);
+  const code = normalizeErrorToken(hostMatch[2], /^scec/);
 
   if (category === 'Contract' && /^#\d+$/.test(code)) {
     const contractCode = Number.parseInt(code.slice(1), 10);
@@ -393,6 +667,19 @@ export function decodeSorobanError(errorMessage: string): SorobanErrorDiagnosis 
       category,
       code,
       ...guide,
+    };
+  }
+
+  const categoryHint = CATEGORY_GUIDES[category];
+  const codeHint = CODE_GUIDES[code];
+  if (categoryHint || codeHint) {
+    return {
+      raw: errorMessage,
+      category,
+      code,
+      explanation: [categoryHint, codeHint].filter(Boolean).join(' '),
+      suggested_fix:
+        'Inspect diagnostic events and failure_trace from simulate_transaction or get_transaction to pinpoint the failing contract call.',
     };
   }
 
