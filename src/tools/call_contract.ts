@@ -14,6 +14,7 @@ import {
   type ContractSpecResult,
   fetchContractSpecFromNetwork,
 } from '../services/contract-spec.js';
+import { buildFailureTrace } from '../services/failure-trace.js';
 import { getSorobanServer, resolveNetworkConfig } from '../services/networks.js';
 import {
   convertJsonToScVal,
@@ -163,16 +164,36 @@ export async function callContract(input: CallContractInput) {
   if (rpc.Api.isSimulationError(simRes)) {
     const errRes = simRes as rpc.Api.SimulateTransactionErrorResponse;
     let diagnosis = decodeSorobanError(errRes.error);
+    const events = errRes.events ? decodeDiagnosticEvents(errRes.events) : [];
+    const failureTrace = buildFailureTrace(events, diagnosis);
 
-    if (diagnosis.contract_error_code !== undefined && spec) {
-      const matched = spec.error_codes.find(
-        (e) => e.value === diagnosis.contract_error_code
-      );
-      if (matched) {
-        diagnosis = {
-          ...diagnosis,
-          explanation: `Contract ${input.contract_id} returned error #${matched.value}: ${matched.name}${matched.doc ? ` — ${matched.doc}` : ''}`,
-        };
+    if (diagnosis.contract_error_code !== undefined) {
+      const failingContractId = failureTrace?.failing_contract_id;
+      let targetSpec = spec;
+      let targetContractId = input.contract_id;
+
+      if (failingContractId && failingContractId !== input.contract_id) {
+        try {
+          targetSpec = await fetchContractSpecFromNetwork(
+            failingContractId,
+            network
+          );
+          targetContractId = failingContractId;
+        } catch {
+          // Fall back to root contract spec if sub-contract lookup fails.
+        }
+      }
+
+      if (targetSpec) {
+        const matched = targetSpec.error_codes.find(
+          (e) => e.value === diagnosis.contract_error_code
+        );
+        if (matched) {
+          diagnosis = {
+            ...diagnosis,
+            explanation: `Contract ${targetContractId} returned error #${matched.value}: ${matched.name}${matched.doc ? ` — ${matched.doc}` : ''}`,
+          };
+        }
       }
     }
 
@@ -183,7 +204,8 @@ export async function callContract(input: CallContractInput) {
       method: input.method,
       error: errRes.error,
       diagnosis,
-      events: errRes.events ? decodeDiagnosticEvents(errRes.events) : [],
+      ...(failureTrace ? { failure_trace: failureTrace } : {}),
+      events,
     };
   }
 

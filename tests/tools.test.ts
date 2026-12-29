@@ -203,6 +203,8 @@ describe('MCP tool handlers', () => {
     expect(rpcFailed.status).toBe('FAILED');
     expect(rpcFailed.diagnosis?.category).toBe('Contract');
     expect(rpcFailed.diagnosis?.contract_error_code).toBe(4);
+    expect(rpcFailed.failure_trace).toBeDefined();
+    expect(rpcFailed.failure_trace?.failing_step).toBe('contract_logic');
 
     // Horizon fallback on NOT_FOUND
     mockSorobanServer.getTransaction.mockResolvedValueOnce({ status: 'NOT_FOUND' });
@@ -447,7 +449,29 @@ describe('MCP tool handlers', () => {
       id: 'sim-3',
       latestLedger: 100,
       error: 'HostError: Error(Storage, MissingValue)',
-      events: [],
+      events: [
+        xdr.DiagnosticEvent.fromXDR(
+          new xdr.DiagnosticEvent({
+            inSuccessfulContractCall: false,
+            event: new xdr.ContractEvent({
+              ext: xdr.ExtensionPoint.fromXdrObject({ v: 0 }),
+              contractId: null,
+              type: xdr.ContractEventType.diagnostic,
+              body: xdr.ContractEventBody.v0(
+                new xdr.ContractEventV0({
+                  topics: [
+                    xdr.ScVal.scvSymbol('fn_call'),
+                    xdr.ScVal.scvBytes(Buffer.alloc(32, 0)),
+                    xdr.ScVal.scvSymbol('get_item'),
+                  ],
+                  data: xdr.ScVal.scvVoid(),
+                })
+              ),
+            }),
+          }).toXDR('base64'),
+          'base64'
+        ),
+      ],
       _parsed: true,
     });
 
@@ -458,6 +482,8 @@ describe('MCP tool handlers', () => {
     expect(errRes.status).toBe('error');
     if (errRes.status === 'error') {
       expect(errRes.diagnosis.category).toBe('Storage');
+      expect(errRes.failure_trace?.failing_function).toBe('get_item');
+      expect(errRes.failure_trace?.failing_step).toBe('storage');
     }
   });
 
@@ -854,6 +880,48 @@ describe('MCP tool handlers', () => {
         network: 'testnet',
       })
     ).rejects.toThrow(/not found on contract/);
+
+    mockSorobanServer.simulateTransaction.mockResolvedValueOnce({
+      id: 'sim-call-err',
+      latestLedger: 100,
+      error: 'HostError: Error(Auth, InvalidAction)',
+      events: [
+        xdr.DiagnosticEvent.fromXDR(
+          new xdr.DiagnosticEvent({
+            inSuccessfulContractCall: false,
+            event: new xdr.ContractEvent({
+              ext: xdr.ExtensionPoint.fromXdrObject({ v: 0 }),
+              contractId: null,
+              type: xdr.ContractEventType.diagnostic,
+              body: xdr.ContractEventBody.v0(
+                new xdr.ContractEventV0({
+                  topics: [
+                    xdr.ScVal.scvSymbol('fn_call'),
+                    xdr.ScVal.scvBytes(Buffer.alloc(32, 0)),
+                    xdr.ScVal.scvSymbol('balance'),
+                  ],
+                  data: xdr.ScVal.scvVoid(),
+                })
+              ),
+            }),
+          }).toXDR('base64'),
+          'base64'
+        ),
+      ],
+      _parsed: true,
+    });
+
+    const callErr = await callContract({
+      contract_id: CONTRACT_ID,
+      method: 'balance',
+      args: [src],
+      network: 'testnet',
+    });
+    expect(callErr.status).toBe('error');
+    if (callErr.status === 'error') {
+      expect(callErr.failure_trace?.failing_function).toBe('balance');
+      expect(callErr.failure_trace?.failing_step).toBe('auth');
+    }
 
     mockHorizonServer.loadAccount.mockResolvedValueOnce(new Account(src, '10'));
     const built = await buildTransaction({

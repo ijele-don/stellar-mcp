@@ -3,6 +3,7 @@ import { z } from 'zod';
 
 import { NetworkError, XdrDecodeError } from '../errors.js';
 import { fetchContractSpecFromNetwork } from '../services/contract-spec.js';
+import { buildFailureTrace } from '../services/failure-trace.js';
 import { getSorobanServer, resolveNetworkConfig } from '../services/networks.js';
 import {
   decodeDiagnosticEvents,
@@ -66,11 +67,15 @@ export async function simulateTransaction(input: SimulateTransactionInput) {
   if (rpc.Api.isSimulationError(simRes)) {
     const errRes = simRes as rpc.Api.SimulateTransactionErrorResponse;
     let diagnosis = decodeSorobanError(errRes.error);
+    const events = errRes.events ? decodeDiagnosticEvents(errRes.events) : [];
+    const failureTrace = buildFailureTrace(events, diagnosis);
 
-    if (diagnosis.contract_error_code !== undefined && input.contract_id) {
+    const errorContractId =
+      input.contract_id ?? failureTrace?.failing_contract_id;
+    if (diagnosis.contract_error_code !== undefined && errorContractId) {
       try {
         const spec = await fetchContractSpecFromNetwork(
-          input.contract_id,
+          errorContractId,
           network
         );
         const matched = spec.error_codes.find(
@@ -79,7 +84,7 @@ export async function simulateTransaction(input: SimulateTransactionInput) {
         if (matched) {
           diagnosis = {
             ...diagnosis,
-            explanation: `Contract ${input.contract_id} returned error #${matched.value}: ${matched.name}${matched.doc ? ` — ${matched.doc}` : ''}`,
+            explanation: `Contract ${errorContractId} returned error #${matched.value}: ${matched.name}${matched.doc ? ` — ${matched.doc}` : ''}`,
           };
         }
       } catch {
@@ -92,7 +97,8 @@ export async function simulateTransaction(input: SimulateTransactionInput) {
       network,
       error: errRes.error,
       diagnosis,
-      events: errRes.events ? decodeDiagnosticEvents(errRes.events) : [],
+      ...(failureTrace ? { failure_trace: failureTrace } : {}),
+      events,
     };
   }
 

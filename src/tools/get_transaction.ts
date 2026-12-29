@@ -3,6 +3,7 @@ import { z } from 'zod';
 
 import { NetworkError, NotFoundError } from '../errors.js';
 import { fetchContractSpecFromNetwork } from '../services/contract-spec.js';
+import { buildFailureTrace } from '../services/failure-trace.js';
 import {
   getHorizonServer,
   getSorobanServer,
@@ -69,8 +70,14 @@ export async function getTransaction(input: GetTransactionInput) {
           ? extractSorobanErrorFromEvents(diagnosticEvents)
           : undefined;
 
+      const failureTrace =
+        res.status === rpc.Api.GetTransactionStatus.FAILED
+          ? buildFailureTrace(diagnosticEvents, diagnosis)
+          : undefined;
+
       if (diagnosis?.contract_error_code !== undefined) {
         const failedContractId =
+          failureTrace?.failing_contract_id ??
           diagnosticEvents.find(
             (e) => e.contract_id && e.in_successful_contract_call === false
           )?.contract_id ??
@@ -110,6 +117,7 @@ export async function getTransaction(input: GetTransactionInput) {
           ? { diagnostic_events: diagnosticEvents }
           : {}),
         ...(diagnosis ? { diagnosis } : {}),
+        ...(failureTrace ? { failure_trace: failureTrace } : {}),
         ...(decodedEnvelope ? { envelope: decodedEnvelope } : {}),
       };
     }
