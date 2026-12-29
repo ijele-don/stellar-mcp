@@ -16,7 +16,7 @@ A lightweight, **zero-CLI-dependency** Model Context Protocol (MCP) server that 
 - [Architecture](#architecture)
 - [Installation & IDE Setup](#installation--ide-setup)
 - [Configuration & Networks](#configuration--networks)
-- [Tools Reference (13)](#tools-reference-13)
+- [Tools Reference (14)](#tools-reference-14)
 - [MCP Resources & Prompts](#mcp-resources--prompts)
 - [Security & Safety Model](#security--safety-model)
 - [Real-World IDE Workflows](#real-world-ide-workflows)
@@ -49,7 +49,7 @@ Working on Soroban often means context-switching between your IDE, `stellar` CLI
                                   v
 +-------------------------------------------------------------------+
 |  stellar-mcp (src/index.ts)                                       |
-|  +-- Tools (src/registry.ts)         -> 12 validated Zod tools    |
+|  +-- Tools (src/registry.ts)         -> 14 validated Zod tools    |
 |  +-- Resources (src/resources.ts)    -> network, contract, acct   |
 |  +-- Prompts (src/prompts.ts)        -> debug, audit, review      |
 +---------------------------------+---------------------------------+
@@ -159,7 +159,7 @@ Every tool also accepts an optional `network` parameter to override the configur
 
 ---
 
-## Tools Reference (13)
+## Tools Reference (14)
 
 ### Network & Ledger Inspection
 
@@ -167,7 +167,7 @@ Every tool also accepts an optional `network` parameter to override the configur
 | --- | --- | --- | --- |
 | `get_network_status` | — | `network` | RPC health, latest ledger sequence, protocol version, endpoints, and `mainnet_writes_allowed` |
 | `get_account` | `account_id` (`G...`) | `asset_code`, `asset_issuer`, `network` | XLM & issued asset balances, sequence number, thresholds, and signers |
-| `get_transaction` | `tx_hash` (64-char hex) | `network` | Status, ledger, decoded envelope, return value, and diagnostic events (RPC + Horizon fallback) |
+| `get_transaction` | `tx_hash` (64-char hex) | `network` | Status, ledger, decoded envelope, return value, diagnostic events, and `failure_trace` call chain (RPC + Horizon fallback) |
 | `get_contract_events` | `contract_id` (`C...`) | `start_ledger`, `end_ledger`, `cursor`, `event_type`, `topics`, `limit` (1–100, default 20), `network` | Recent contract events with decoded `topics`, `value`, and pagination `cursor` |
 
 ### Soroban Diagnostics & Introspection
@@ -175,8 +175,9 @@ Every tool also accepts an optional `network` parameter to override the configur
 | Tool | Required Inputs | Optional Inputs | Returns |
 | --- | --- | --- | --- |
 | `fetch_contract_spec` | `contract_id` (`C...`) | `network` | Decoded `contractspecv0` ABI: `functions`, `structs`, `enums`, `unions`, `error_codes` (plus built-in SEP-41 spec for Stellar Asset Contracts) |
+| `compare_contract_wasm` | `wasm_path` (plus `contract_id` or `baseline_wasm_path`) | `network` | Compares a local `.wasm` against a deployed contract or baseline `.wasm` for ABI drift, breaking changes, WASM hash mismatch, and 64 KiB size limits |
 | `call_contract` | `contract_id` (`C...`), `method` | `args` (plain JSON or `{ value, type }`), `source_account`, `network` | One-shot read-only contract call via simulation: ABI-validates method/args and returns decoded `return_value`, `return_types`, `cost`, `auth`, and `events` without needing a funded account |
-| `simulate_transaction` | `xdr` (base64 envelope) | `contract_id`, `network` | `status` (`success` \| `restore_needed` \| `error`), `prepared_xdr`, `auth` tree, `return_value`, CPU/I/O `cost`, `min_resource_fee`, decoded `footprint`, `events`, `restore_preamble`, or `diagnosis` |
+| `simulate_transaction` | `xdr` (base64 envelope) | `contract_id`, `network` | `status` (`success` \| `restore_needed` \| `error`), `prepared_xdr`, `auth` tree, `return_value`, CPU/I/O `cost`, `min_resource_fee`, decoded `footprint`, `events`, `restore_preamble`, or `diagnosis` + `failure_trace` |
 | `diagnose_soroban_error` | `error_message` | `contract_id`, `network` | Error `category`, `code`, root-cause `explanation`, `suggested_fix`, and resolved `#[contracterror]` variant name when `contract_id` is provided |
 | `analyze_contract_storage` | `contract_id` (`C...`) | `additional_keys`, `storage_keys` (structured keys), `size_threshold_bytes` (default 1024), `network` | Instance, WASM code, & keyed entry byte sizes, `instance_storage_entries`, `ttl_remaining_ledgers`, `ttl_remaining_days`, `ttl_status`, and optimization recommendations |
 
@@ -222,9 +223,9 @@ Every resource URI also accepts an optional `?network=<network>` query parameter
 
 1. **Read-Only Mainnet Default:** `assertWriteAllowed` in [src/services/networks.ts](./src/services/networks.ts) throws a `SafetyPolicyError` on any `submit_transaction` targeting `mainnet` (or any `custom` network with `Networks.PUBLIC` passphrase) unless `ALLOW_MAINNET_WRITES=true` is explicitly set.
 2. **Unsigned Transaction Building:** `build_transaction` never requires a private key—it produces unsigned XDR for simulation or external wallet signing (e.g., Freighter or hardware wallets).
-3. **Automatic XDR Risk Auditing:** `XdrInspector` ([src/services/inspector.ts](./src/services/inspector.ts)) checks every built or inspected transaction:
-   - `HIGH`: `ACCOUNT_MERGE`, `SIGNER_CHANGE` (`setOptions.signer`), `CLAWBACK`
-   - `MEDIUM`: `EXCESSIVE_FEE` (>100x `BASE_FEE` per op), `THRESHOLD_CHANGE`, `REVOKE_SPONSORSHIP`
+3. **Automatic XDR & Soroban Auth Tree Auditing:** `XdrInspector` ([src/services/inspector.ts](./src/services/inspector.ts)) checks every built or inspected transaction, including recursive `SorobanAuthorizationEntry` sub-invocations:
+   - `HIGH`: `ACCOUNT_MERGE`, `SIGNER_CHANGE` (`setOptions.signer`), `CLAWBACK`, `SOROBAN_WASM_UPGRADE` (`upgrade`, `update_current_contract_wasm`, etc.), `SOROBAN_ADMIN_ACTION` (`set_admin`, `transfer_admin`, `mint`, `clawback`, etc.), `SOROBAN_UNLIMITED_APPROVAL`, `SOROBAN_LARGE_TRANSFER`
+   - `MEDIUM`: `EXCESSIVE_FEE` (>100x `BASE_FEE` per op), `THRESHOLD_CHANGE`, `REVOKE_SPONSORSHIP`, `SOROBAN_UPLOAD_WASM`, `SOROBAN_CREATE_CONTRACT`, `SOROBAN_NESTED_AUTH`, `SOROBAN_TOKEN_APPROVAL`, `SOROBAN_TOKEN_TRANSFER`, `SOROBAN_TOKEN_BURN`
    - `LOW`: `INVOKE_HOST_FUNCTION` (advises simulation first), `CHANGE_TRUST`
 4. **Secret Redaction:** `pino` logger redacts `STELLAR_SECRET_KEY`, `secret`, `secretKey`, and `privateKey`, and writes strictly to `stderr`.
 
@@ -251,7 +252,7 @@ stellar-mcp/
 │   ├── config.ts                   # Zod-validated env configuration
 │   ├── errors.ts                   # Typed StellarMcpError hierarchy
 │   ├── logger.ts                   # stderr-only pino logger with redaction
-│   ├── registry.ts                 # Single source of truth for all 13 tools
+│   ├── registry.ts                 # Single source of truth for all 14 tools
 │   ├── resources.ts                # MCP resources & URI templates
 │   ├── prompts.ts                  # Guided MCP debugging/audit prompts
 │   ├── services/
@@ -259,7 +260,7 @@ stellar-mcp/
 │   │   ├── contract-spec.ts        # Native WASM contractspecv0 + SAC parser
 │   │   ├── xdr-decoder.ts          # ScVal, LedgerKey, Envelope & error decoder
 │   │   └── inspector.ts            # XdrInspector transaction risk analyzer
-│   ├── tools/                      # 12 modular MCP tool implementations
+│   ├── tools/                      # 14 modular MCP tool implementations
 │   └── utils/
 │       └── json.ts                 # BigInt-safe JSON & 32k context truncation
 ├── tests/                          # Unit tests + gated live Testnet suite
@@ -293,7 +294,7 @@ npm run test:testnet
 
 - [x] `restore_footprint` & `extend_footprint_ttl` builders + `auto_prepare` when `simulate_transaction` returns `restore_needed`
 - [x] Streamable HTTP transport (`MCP_TRANSPORT=http`) alongside `stdio` for remote MCP clients
-- [ ] Local Rust/TypeScript ABI drift checker comparing workspace contracts against deployed Testnet/Mainnet specs
+- [x] Local Rust/TypeScript ABI drift checker comparing workspace contracts against deployed Testnet/Mainnet specs (`compare_contract_wasm`)
 - [ ] Publish to npm for zero-setup `npx -y stellar-mcp` usage
 
 ---
